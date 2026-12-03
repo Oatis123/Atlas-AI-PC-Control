@@ -7,6 +7,7 @@ and optional desktop shortcuts.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import queue
@@ -61,15 +62,47 @@ def _find_system_python() -> list[str] | None:
 
 DEFAULT_INSTALL_DIR = _detect_default_install_dir()
 
-# Carbon-inspired dark palette
-BG = "#141612"
-SURFACE = "#1F2118"
-BORDER = "#2F3227"
-TEXT = "#EEECE0"
-MUTED = "#9B9A8E"
-ACCENT = "#A6B96A"
-ACCENT_DARK = "#272B1B"
-WARN = "#E5A04B"
+# oatis-style v3.2 Carbon palette
+BG = "#0B0B0C"
+SURFACE = "#141416"
+RAISED = "#1C1C20"
+KEY = "#28282E"
+OLED = "#060607"
+LINE = "#26262B"
+LINE_STRONG = "#42424A"
+DIM = "#5A5A64"
+MUTED = "#92929C"
+TEXT = "#F2F2F4"
+PROSE = "#D4D4DC"
+GLACIER = "#73A1D4"
+CORAL = "#F26457"
+CORAL_HOVER = "#FF786B"
+ON_CORAL = "#0B0B0C"
+OCHRE = "#E6A94A"
+
+
+def _load_bundled_fonts() -> None:
+    """Register Golos Text, JetBrains Mono, and Silkscreen for this Windows process."""
+    if os.name != "nt":
+        return
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    fonts_dir = base / "assets" / "fonts"
+    if not fonts_dir.is_dir():
+        return
+    for name in (
+        "GolosText-Regular.ttf",
+        "GolosText-Medium.ttf",
+        "GolosText-SemiBold.ttf",
+        "GolosText-Bold.ttf",
+        "JetBrainsMono-Regular.ttf",
+        "Silkscreen-Regular.ttf",
+    ):
+        p = fonts_dir / name
+        if p.is_file():
+            try:
+                ctypes.windll.gdi32.AddFontResourceExW(str(p), 0x10, 0)
+            except Exception:
+                pass
 
 
 def _load_existing_env(env_path: Path) -> dict[str, str]:
@@ -123,6 +156,7 @@ class AtlasSetupWizard(tk.Tk):
         self.var_create_shortcuts = tk.BooleanVar(value=True)
         self.var_download_models = tk.BooleanVar(value=True)
 
+        _load_bundled_fonts()
         self._configure_styles()
         self._build_chrome()
         self._show_step(0)
@@ -131,81 +165,152 @@ class AtlasSetupWizard(tk.Tk):
     def _configure_styles(self) -> None:
         style = ttk.Style(self)
         style.theme_use("clam")
+        self.option_add("*Font", ("Golos Text", 10))
         style.configure("TFrame", background=BG)
         style.configure("Card.TFrame", background=SURFACE)
-        style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("Card.TLabel", background=SURFACE, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("CardMuted.TLabel", background=SURFACE, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 15, "bold"))
-        style.configure("TRadiobutton", background=SURFACE, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("TCheckbutton", background=SURFACE, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("TCombobox", fieldbackground=BG, background=SURFACE, foreground=TEXT)
+        style.configure("TLabel", background=BG, foreground=TEXT, font=("Golos Text", 10))
+        style.configure("Card.TLabel", background=SURFACE, foreground=TEXT, font=("Golos Text", 10, "bold"))
+        style.configure("CardBody.TLabel", background=SURFACE, foreground=PROSE, font=("Golos Text", 10))
+        style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=("Golos Text", 9))
+        style.configure("CardMuted.TLabel", background=SURFACE, foreground=MUTED, font=("Golos Text", 9))
+        style.configure("Brand.TLabel", background=BG, foreground=TEXT, font=("Silkscreen", 15))
+        style.configure("TRadiobutton", background=SURFACE, foreground=PROSE, font=("Golos Text", 10))
+        style.map("TRadiobutton", background=[("active", SURFACE)], foreground=[("active", TEXT)])
+        style.configure("TCheckbutton", background=SURFACE, foreground=PROSE, font=("Golos Text", 10))
+        style.map("TCheckbutton", background=[("active", SURFACE)], foreground=[("active", TEXT)])
+        style.configure(
+            "TCombobox",
+            fieldbackground=RAISED,
+            background=KEY,
+            foreground=TEXT,
+            bordercolor=LINE,
+            arrowcolor=MUTED,
+        )
+
+    def _make_keycap(self, parent, text: str, command, *, primary: bool = False) -> tk.Button:
+        if primary:
+            return tk.Button(
+                parent,
+                text=text,
+                command=command,
+                bg=CORAL,
+                fg=ON_CORAL,
+                activebackground=CORAL_HOVER,
+                activeforeground=ON_CORAL,
+                disabledforeground=DIM,
+                relief="flat",
+                bd=0,
+                font=("Golos Text", 10, "bold"),
+                padx=18,
+                pady=7,
+                cursor="hand2",
+            )
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=KEY,
+            fg=TEXT,
+            activebackground=RAISED,
+            activeforeground=TEXT,
+            disabledforeground=DIM,
+            highlightbackground=LINE_STRONG,
+            highlightthickness=1,
+            relief="flat",
+            bd=0,
+            font=("Golos Text", 9, "bold"),
+            padx=13,
+            pady=6,
+            cursor="hand2",
+        )
+
+    def _make_entry(self, parent, textvariable, *, show: str = "", width: int | None = None) -> tk.Entry:
+        kwargs = dict(
+            textvariable=textvariable,
+            bg=RAISED,
+            fg=TEXT,
+            insertbackground=GLACIER,
+            selectbackground=GLACIER,
+            selectforeground=ON_CORAL,
+            highlightbackground=LINE,
+            highlightcolor=GLACIER,
+            highlightthickness=1,
+            relief="flat",
+            bd=0,
+            font=("Golos Text", 10),
+        )
+        if show:
+            kwargs["show"] = show
+        if width is not None:
+            kwargs["width"] = width
+        return tk.Entry(parent, **kwargs)
 
     def _build_chrome(self) -> None:
         header = ttk.Frame(self, padding=(24, 18, 24, 10))
         header.pack(fill="x")
-        self.lbl_title = ttk.Label(header, text="Atlas AI PC Control", style="Title.TLabel")
-        self.lbl_title.pack(anchor="w")
-        self.lbl_subtitle = ttk.Label(header, text="", style="Muted.TLabel")
-        self.lbl_subtitle.pack(anchor="w", pady=(2, 0))
 
-        self.body = ttk.Frame(self, padding=(24, 6, 24, 10))
+        top_row = ttk.Frame(header)
+        top_row.pack(fill="x")
+        ttk.Label(top_row, text="atlas", style="Brand.TLabel").pack(side="left")
+        ttk.Label(top_row, text="Setup Wizard", style="Muted.TLabel").pack(side="left", padx=(10, 0), pady=(4, 0))
+
+        self.lbl_subtitle = ttk.Label(header, text="", style="Muted.TLabel")
+        self.lbl_subtitle.pack(anchor="w", pady=(6, 8))
+
+        # 5-segment hardware step rail
+        rail = tk.Frame(header, bg=BG)
+        rail.pack(fill="x")
+        self._step_bars: list[tk.Frame] = []
+        for idx in range(5):
+            bar = tk.Frame(rail, height=3, bg=RAISED)
+            bar.pack(side="left", fill="x", expand=True, padx=(0 if idx == 0 else 4, 0))
+            self._step_bars.append(bar)
+
+        self.body = ttk.Frame(self, padding=(24, 8, 24, 10))
         self.body.pack(fill="both", expand=True)
 
-        footer = ttk.Frame(self, padding=(24, 10, 24, 18))
+        divider = tk.Frame(self, height=1, bg=LINE)
+        divider.pack(fill="x", padx=24)
+
+        footer = ttk.Frame(self, padding=(24, 12, 24, 18))
         footer.pack(fill="x")
         self.lbl_step = ttk.Label(footer, text="", style="Muted.TLabel")
         self.lbl_step.pack(side="left")
 
-        self.btn_next = tk.Button(
-            footer,
-            text="Next →",
-            command=self._on_next,
-            bg=ACCENT,
-            fg="#141612",
-            activebackground="#B8CA7C",
-            relief="flat",
-            font=("Segoe UI", 10, "bold"),
-            padx=16,
-            pady=6,
-            cursor="hand2",
-        )
-        self.btn_next.pack(side="right", padx=(8, 0))
+        self.btn_next = self._make_keycap(footer, "Next", self._on_next, primary=True)
+        self.btn_next.pack(side="right", padx=(10, 0))
 
-        self.btn_back = tk.Button(
-            footer,
-            text="← Back",
-            command=self._on_back,
-            bg=SURFACE,
-            fg=TEXT,
-            activebackground=BORDER,
-            relief="flat",
-            font=("Segoe UI", 10),
-            padx=14,
-            pady=6,
-            cursor="hand2",
-        )
+        self.btn_back = self._make_keycap(footer, "Back", self._on_back, primary=False)
         self.btn_back.pack(side="right")
 
     def _clear_body(self) -> None:
         for child in self.body.winfo_children():
             child.destroy()
 
-    def _card(self) -> ttk.Frame:
-        frame = ttk.Frame(self.body, style="Card.TFrame", padding=16)
+    def _card(self) -> tk.Frame:
+        frame = tk.Frame(
+            self.body,
+            bg=SURFACE,
+            highlightbackground=LINE,
+            highlightthickness=1,
+            padx=16,
+            pady=14,
+        )
         frame.pack(fill="x", pady=6)
         return frame
 
     def _show_step(self, step: int) -> None:
         self._step = step
         self._clear_body()
+        for idx, bar in enumerate(self._step_bars):
+            bar.config(bg=GLACIER if idx <= step else RAISED)
+
         steps_meta = [
-            ("1 / 5  Welcome & Install Mode", "Choose installation folder and components"),
-            ("2 / 5  OpenRouter API Key", "Required for LLM, Window Agent, and optional Cloud Voice"),
-            ("3 / 5  Voice Pipeline (English)", "Configure lightweight local or OpenRouter cloud voice"),
-            ("4 / 5  MCP & Shortcuts", "Configure MCP server mode and client integrations"),
-            ("5 / 5  Install & Configure", "Setting up environment, .env, models, and shortcuts"),
+            ("Step 1 of 5 — Welcome & Install Mode", "Choose installation directory and profile"),
+            ("Step 2 of 5 — OpenRouter API Key", "Required for LLM, Window Agent, and optional Cloud Voice"),
+            ("Step 3 of 5 — Voice Pipeline (English)", "Configure lightweight local Kokoro or OpenRouter cloud voice"),
+            ("Step 4 of 5 — MCP & Shortcuts", "Configure MCP server mode and client integrations"),
+            ("Step 5 of 5 — Install & Configure", "Setting up environment, .env, models, and shortcuts"),
         ]
         sub, desc = steps_meta[step]
         self.lbl_subtitle.config(text=desc)
@@ -213,11 +318,11 @@ class AtlasSetupWizard(tk.Tk):
 
         self.btn_back.config(state="normal" if 0 < step < 4 else "disabled")
         if step == 3:
-            self.btn_next.config(text="Install", state="normal")
+            self.btn_next.config(text="Install", state="normal", bg=CORAL, fg=ON_CORAL)
         elif step == 4:
-            self.btn_next.config(text="Close", state="disabled")
+            self.btn_next.config(text="Close", state="disabled", bg=KEY, fg=DIM)
         else:
-            self.btn_next.config(text="Next →", state="normal")
+            self.btn_next.config(text="Next", state="normal", bg=CORAL, fg=ON_CORAL)
 
         [
             self._render_step_welcome,
@@ -232,11 +337,9 @@ class AtlasSetupWizard(tk.Tk):
         ttk.Label(c1, text="Installation Directory", style="Card.TLabel").pack(anchor="w")
         row = ttk.Frame(c1, style="Card.TFrame")
         row.pack(fill="x", pady=(6, 0))
-        entry = tk.Entry(row, textvariable=self.var_install_dir, bg=BG, fg=TEXT, insertbackground=TEXT, relief="flat")
-        entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 8))
-        tk.Button(
-            row, text="Browse...", command=self._browse_dir, bg=BORDER, fg=TEXT, relief="flat", padx=10, pady=4
-        ).pack(side="right")
+        entry = self._make_entry(row, self.var_install_dir)
+        entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        self._make_keycap(row, "Browse...", self._browse_dir).pack(side="right")
 
         c2 = self._card()
         ttk.Label(c2, text="Installation Profile", style="Card.TLabel").pack(anchor="w", pady=(0, 6))
@@ -267,15 +370,7 @@ class AtlasSetupWizard(tk.Tk):
             style="CardMuted.TLabel",
         ).pack(anchor="w", pady=(2, 8))
 
-        self.entry_key = tk.Entry(
-            c,
-            textvariable=self.var_api_key,
-            show="*",
-            bg=BG,
-            fg=TEXT,
-            insertbackground=TEXT,
-            relief="flat",
-        )
+        self.entry_key = self._make_entry(c, self.var_api_key, show="*")
         self.entry_key.pack(fill="x", ipady=6)
 
         row = ttk.Frame(c, style="Card.TFrame")
@@ -283,9 +378,7 @@ class AtlasSetupWizard(tk.Tk):
         ttk.Checkbutton(
             row, text="Show key", variable=self.var_show_key, command=self._toggle_key_visibility
         ).pack(side="left")
-        tk.Button(
-            row, text="Test Key", command=self._test_openrouter_key, bg=BORDER, fg=TEXT, relief="flat", padx=12, pady=4
-        ).pack(side="right")
+        self._make_keycap(row, "Test Key", self._test_openrouter_key).pack(side="right")
 
         self.lbl_key_status = ttk.Label(c, text="", style="CardMuted.TLabel")
         self.lbl_key_status.pack(anchor="w", pady=(8, 0))
@@ -296,7 +389,7 @@ class AtlasSetupWizard(tk.Tk):
     def _test_openrouter_key(self) -> None:
         key = self.var_api_key.get().strip()
         if not key:
-            self.lbl_key_status.config(text="Please enter an API key first.", foreground=WARN)
+            self.lbl_key_status.config(text="Please enter an API key first.", foreground=OCHRE)
             return
         self.lbl_key_status.config(text="Checking key...", foreground=MUTED)
         self.update_idletasks()
@@ -307,13 +400,13 @@ class AtlasSetupWizard(tk.Tk):
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status == 200:
-                    self.lbl_key_status.config(text="Key is valid!", foreground=ACCENT)
+                    self.lbl_key_status.config(text="Key is valid!", foreground=GLACIER)
                 else:
-                    self.lbl_key_status.config(text=f"Unexpected status: {resp.status}", foreground=WARN)
+                    self.lbl_key_status.config(text=f"Unexpected status: {resp.status}", foreground=OCHRE)
         except urllib.error.HTTPError as e:
-            self.lbl_key_status.config(text=f"Key rejected (HTTP {e.code}).", foreground=WARN)
+            self.lbl_key_status.config(text=f"Key rejected (HTTP {e.code}).", foreground=CORAL)
         except Exception as e:
-            self.lbl_key_status.config(text=f"Connection error: {e}", foreground=WARN)
+            self.lbl_key_status.config(text=f"Connection error: {e}", foreground=CORAL)
 
     def _render_step_voice(self) -> None:
         c1 = self._card()
@@ -345,9 +438,9 @@ class AtlasSetupWizard(tk.Tk):
             grid, textvariable=self.var_voice_device, values=("auto", "cuda", "cpu"), state="readonly", width=18
         ).grid(row=1, column=1, sticky="w", padx=12, pady=4)
 
-        ttk.Label(grid, text="Wake word:", style="Card.TLabel").grid(row=2, column=0, sticky="w", pady=4)
-        tk.Entry(grid, textvariable=self.var_wake_word, bg=BG, fg=TEXT, insertbackground=TEXT, relief="flat", width=21).grid(
-            row=2, column=1, sticky="w", padx=12, pady=4, ipady=3
+        ttk.Label(grid, text="Wake word:", style="CardBody.TLabel").grid(row=2, column=0, sticky="w", pady=4)
+        self._make_entry(grid, self.var_wake_word, width=21).grid(
+            row=2, column=1, sticky="w", padx=12, pady=4, ipady=4
         )
 
         ttk.Checkbutton(
@@ -389,9 +482,7 @@ class AtlasSetupWizard(tk.Tk):
         ttk.Checkbutton(c2, text="Create Desktop shortcuts (Atlas Voice & Atlas Server)", variable=self.var_create_shortcuts).pack(
             anchor="w", pady=2
         )
-        tk.Button(
-            c2, text="Copy MCP JSON Config", command=self._copy_mcp_json, bg=BORDER, fg=TEXT, relief="flat", padx=12, pady=4
-        ).pack(anchor="w", pady=(8, 0))
+        self._make_keycap(c2, "Copy MCP JSON Config", self._copy_mcp_json).pack(anchor="w", pady=(8, 0))
 
     def _mcp_entry_dict(self) -> dict:
         install_dir = Path(self.var_install_dir.get()).resolve()
@@ -412,7 +503,16 @@ class AtlasSetupWizard(tk.Tk):
         c = self._card()
         ttk.Label(c, text="Installation Progress", style="Card.TLabel").pack(anchor="w", pady=(0, 6))
         self.txt_log = scrolledtext.ScrolledText(
-            c, height=16, bg=BG, fg=TEXT, insertbackground=TEXT, relief="flat", font=("Consolas", 9)
+            c,
+            height=15,
+            bg=OLED,
+            fg=PROSE,
+            insertbackground=GLACIER,
+            highlightbackground=LINE,
+            highlightthickness=1,
+            relief="flat",
+            bd=0,
+            font=("JetBrains Mono", 9),
         )
         self.txt_log.pack(fill="both", expand=True)
         self._installing = True
@@ -574,7 +674,7 @@ class AtlasSetupWizard(tk.Tk):
             self._log(f"\nSetup failed: {exc}")
         finally:
             self._installing = False
-            self.after(0, lambda: self.btn_next.config(state="normal"))
+            self.after(0, lambda: self.btn_next.config(state="normal", bg=CORAL, fg=ON_CORAL))
 
     def _on_back(self) -> None:
         if self._step > 0 and not self._installing:

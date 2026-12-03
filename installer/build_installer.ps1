@@ -10,7 +10,7 @@ if (-not (Test-Path $Py)) {
 
 Write-Host "Building AtlasSetupWizard.exe with PyInstaller..."
 & $Py -m pip install --quiet pyinstaller
-& $Py -m PyInstaller --noconfirm --onefile --windowed --name "AtlasSetupWizard" --distpath "installer\dist" "installer\setup_wizard.py"
+& $Py -m PyInstaller --noconfirm --onefile --windowed --name "AtlasSetupWizard" --add-data "assets\fonts;assets\fonts" --distpath "installer\dist" "installer\setup_wizard.py"
 
 $Iscc = Get-Command iscc -ErrorAction SilentlyContinue
 if ($Iscc) {
