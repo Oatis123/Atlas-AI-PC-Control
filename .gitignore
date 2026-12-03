@@ -24,3 +24,8 @@ model_silero.pt
 *.pt
 *.onnx
 *.safetensors
+voices-v1.0.bin
+vosk-model-small-en-us-0.15
+build/
+installer/dist/
+*.spec

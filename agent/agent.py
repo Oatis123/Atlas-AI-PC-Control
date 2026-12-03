@@ -117,14 +117,14 @@ async def agent_node(state):
             f"возвращает ошибку: {stuck_signature}. Прерываю цикл."
         )
         return {"messages": state["messages"] + [AIMessage(content=(
-            "Failed. Не удалось выполнить задачу: инструмент несколько раз подряд "
-            "вызван с одними и теми же неверными аргументами и вернул ошибку."
+            "Failed. Could not complete the task: the tool was called repeatedly "
+            "with the same invalid arguments and returned an error."
         ))]}
 
-    # 1. Заглушка для пустого контента (чтобы Xiaomi не крашился)
+    # 1. Placeholder for empty content (to avoid provider crashes)
     for msg in state["messages"]:
         if getattr(msg, "type", "") == "ai" and not getattr(msg, "content", "") and getattr(msg, "tool_calls", None):
-            msg.content = "Вызываю инструменты..."
+            msg.content = "Calling tools..."
 
     logging.info(f"Количество сообщений в истории: {len(state['messages'])}")
     model_start_time = time.time()

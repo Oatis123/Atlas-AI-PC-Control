@@ -15,13 +15,16 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# --- Vosk (wake-word / fast ASR) ---
-VOSK_MODEL_NAME = "vosk-model-small-ru-0.22"
+# --- Vosk (wake-word / fast ASR, English lightweight) ---
+VOSK_MODEL_NAME = os.getenv("VOSK_MODEL_NAME", "vosk-model-small-en-us-0.15")
 VOSK_MODEL_URL = f"https://alphacephei.com/vosk/models/{VOSK_MODEL_NAME}.zip"
 
-# --- Silero (local TTS) ---
-SILERO_MODEL_FILE = os.path.join(PROJECT_ROOT, "model_silero.pt")
-SILERO_MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+# --- Kokoro (local English TTS via kokoro-onnx) ---
+KOKORO_MODEL_FILE = os.path.join(PROJECT_ROOT, "kokoro-v1.0.onnx")
+KOKORO_VOICES_FILE = os.path.join(PROJECT_ROOT, "voices-v1.0.bin")
+KOKORO_BASE_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+KOKORO_MODEL_URL = f"{KOKORO_BASE_URL}/kokoro-v1.0.onnx"
+KOKORO_VOICES_URL = f"{KOKORO_BASE_URL}/voices-v1.0.bin"
 
 
 def _download_with_progress(url, dest):
@@ -50,11 +53,11 @@ def ensure_vosk_model(base_dir=PROJECT_ROOT):
     if os.path.isdir(os.path.join(model_dir, "am")):
         return model_dir
 
-    logger.info("Модель Vosk '%s' не найдена — скачиваю (~45 МБ)...", VOSK_MODEL_NAME)
+    logger.info("Vosk model '%s' not found — downloading (~40 MB)...", VOSK_MODEL_NAME)
     zip_path = os.path.join(base_dir, f"{VOSK_MODEL_NAME}.zip")
     try:
         _download_with_progress(VOSK_MODEL_URL, zip_path)
-        logger.info("Распаковываю модель Vosk...")
+        logger.info("Extracting Vosk model...")
         with zipfile.ZipFile(zip_path) as zf:
             zf.extractall(base_dir)
     finally:
@@ -62,33 +65,37 @@ def ensure_vosk_model(base_dir=PROJECT_ROOT):
             os.remove(zip_path)
 
     if not os.path.isdir(os.path.join(model_dir, "am")):
-        raise RuntimeError(f"Не удалось подготовить модель Vosk в {model_dir}")
-    logger.info("Модель Vosk готова: %s", model_dir)
+        raise RuntimeError(f"Failed to prepare Vosk model at {model_dir}")
+    logger.info("Vosk model ready: %s", model_dir)
     return model_dir
 
 
-def ensure_silero_model():
-    """Return the path to the Silero TTS package, downloading it if absent."""
-    if os.path.isfile(SILERO_MODEL_FILE):
-        return SILERO_MODEL_FILE
-
-    logger.info("Модель Silero TTS не найдена — скачиваю...")
-    tmp = SILERO_MODEL_FILE + ".part"
+def _download_file(url: str, dest: str, label: str) -> str:
+    if os.path.isfile(dest):
+        return dest
+    logger.info("%s not found — downloading...", label)
+    tmp = dest + ".part"
     try:
-        _download_with_progress(SILERO_MODEL_URL, tmp)
-        os.replace(tmp, SILERO_MODEL_FILE)
+        _download_with_progress(url, tmp)
+        os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+    logger.info("%s ready: %s", label, dest)
+    return dest
 
-    logger.info("Модель Silero TTS готова: %s", SILERO_MODEL_FILE)
-    return SILERO_MODEL_FILE
+
+def ensure_kokoro_models():
+    """Return (model_path, voices_path) for Kokoro ONNX TTS, downloading if absent."""
+    model_path = _download_file(KOKORO_MODEL_URL, KOKORO_MODEL_FILE, "Kokoro ONNX model")
+    voices_path = _download_file(KOKORO_VOICES_URL, KOKORO_VOICES_FILE, "Kokoro voices bundle")
+    return model_path, voices_path
 
 
 def ensure_all():
     """Provision every model the project needs. Handy for a one-shot setup run."""
     ensure_vosk_model()
-    ensure_silero_model()
+    ensure_kokoro_models()
 
 
 if __name__ == "__main__":

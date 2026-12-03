@@ -1,4 +1,4 @@
-"""Click-through Atlas voice overlay driven by the assistant's GUI queue."""
+"""Click-through Atlas voice overlay styled with oatis-style v3.2 (Carbon)."""
 
 import queue
 import sys
@@ -8,60 +8,92 @@ from PySide6.QtCore import QByteArray, QEasingCurve, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QTextLayout, QTextOption
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QStyle,
-    QVBoxLayout, QWidget,
+    QApplication,
+    QFrame,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QStyle,
+    QVBoxLayout,
+    QWidget,
 )
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
-# Dark palette from oatis-style v2.1
-RAISED = "#1F2118"
-LINE = "#2B2D23"
-MUTED = "#8E8D80"
-TEXT = "#EEECE0"
-PROSE = "#DAD8CC"
-MOSS = "#A6B96A"
-OCHRE = "#E5A04B"
-MOSS_WASH = "#272B1B"
-OCHRE_WASH = "#312716"
+# oatis-style v3.2 Carbon tokens
+SURFACE = "#141416"
+RAISED = "#1C1C20"
+OLED = "#060607"
+LINE = "#26262B"
+LINE_STRONG = "#42424A"
+MUTED = "#92929C"
+TEXT = "#F2F2F4"
+PROSE = "#D4D4DC"
+GLACIER = "#73A1D4"
+GLACIER_WASH = "#15202E"
+OCHRE = "#E6A94A"
+OCHRE_WASH = "#261E11"
 
 STATUS = {
-    "idle": ("В ожидании", MUTED, RAISED,
-             '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
-    "listening": ("Слушаю", MOSS, MOSS_WASH,
-                  '<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/>'
-                  '<rect x="9" y="2" width="6" height="13" rx="3"/>'),
-    "working": ("Выполняю", OCHRE, OCHRE_WASH,
-                '<path d="M12 3a9 9 0 1 1-9 9"/>'),
-    "answering": ("Ответ", MOSS, MOSS_WASH,
-                  '<path d="M21 16a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14'
-                  'a2 2 0 0 1 2 2zM8 8h8M8 13h5"/>'),
+    "idle": (
+        "Idle",
+        MUTED,
+        SURFACE,
+        LINE,
+        '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    ),
+    "listening": (
+        "Listening",
+        GLACIER,
+        GLACIER_WASH,
+        GLACIER,
+        '<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/>'
+        '<rect x="9" y="2" width="6" height="13" rx="3"/>',
+    ),
+    "working": (
+        "Working",
+        OCHRE,
+        OCHRE_WASH,
+        OCHRE,
+        '<path d="M12 3a9 9 0 1 1-9 9"/>',
+    ),
+    "answering": (
+        "Atlas",
+        GLACIER,
+        GLACIER_WASH,
+        GLACIER,
+        '<path d="M21 16a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14'
+        'a2 2 0 0 1 2 2zM8 8h8M8 13h5"/>',
+    ),
 }
 
 
-def _font(families, size, *, italic=False):
+def _font(families, size, *, weight=QFont.Weight.Normal):
     font = QFont()
     font.setFamilies(families)
     font.setPixelSize(size)
-    font.setItalic(italic)
+    font.setWeight(weight)
     return font
 
 
-class _StatusPill(QFrame):
+class _StatusBadge(QFrame):
+    """Compact 6px-radius industrial status indicator."""
+
     def __init__(self, parent, phase, animate):
         super().__init__(parent)
-        self.setObjectName("statusPill")
+        self.setObjectName("statusBadge")
         self._phase = None
         self._animate = animate
         self._svg = QSvgRenderer(self)
 
         self.label = QLabel()
-        self.label.setFont(_font(["Commissioner SemiBold", "Commissioner", "Segoe UI"], 14))
+        self.label.setFont(_font(["Golos Text", "Segoe UI"], 13, weight=QFont.Weight.DemiBold))
         self.label.setTextFormat(Qt.TextFormat.PlainText)
+
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(34, 5, 12, 5)
+        layout.setContentsMargins(30, 5, 11, 5)
         layout.addWidget(self.label)
-        self.setFixedHeight(34)
+        self.setMinimumHeight(28)
 
         self._spin = QVariantAnimation(self)
         self._spin.setStartValue(0.0)
@@ -75,17 +107,18 @@ class _StatusPill(QFrame):
         if phase == self._phase:
             return
         self._phase = phase
-        label, color, fill, icon = STATUS[phase]
-        border = LINE if phase == "idle" else fill
+        label, color, fill, border, icon = STATUS[phase]
         self.setStyleSheet(
-            f"QFrame#statusPill {{ background: {fill}; border: 1px solid {border};"
-            " border-radius: 16px; }"
+            f"QFrame#statusBadge {{ background: {fill}; border: 1px solid {border};"
+            " border-radius: 6px; }"
             f" QLabel {{ color: {color}; background: transparent; }}"
         )
         self.label.setText(label)
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"'
-               f' stroke="{color}" stroke-width="1.75" stroke-linecap="round"'
-               f' stroke-linejoin="round">{icon}</svg>')
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"'
+            f' stroke="{color}" stroke-width="1.75" stroke-linecap="round"'
+            f' stroke-linejoin="round">{icon}</svg>'
+        )
         self._svg.load(QByteArray(svg.encode("utf-8")))
         self._spin.stop()
         if phase == "working" and self._animate and self.isVisible():
@@ -105,10 +138,10 @@ class _StatusPill(QFrame):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(20, self.height() / 2)
+        painter.translate(17, self.height() / 2)
         if self._phase == "working" and self._animate:
             painter.rotate(self._spin.currentValue())
-        self._svg.render(painter, QRectF(-8, -8, 16, 16))
+        self._svg.render(painter, QRectF(-7, -7, 14, 14))
 
 
 class _Caption(QWidget):
@@ -131,7 +164,7 @@ class _Caption(QWidget):
         self._layouts.clear()
         self._overflow = False
         metrics = self.fontMetrics()
-        self._line_height = max(metrics.height(), round(self.font().pixelSize() * 1.55))
+        self._line_height = max(metrics.height(), round(self.font().pixelSize() * 1.48))
         limit = max(1, height // self._line_height)
         options = QTextOption()
         options.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -170,30 +203,32 @@ class _Caption(QWidget):
 
 
 class _Card(QFrame):
+    """Floating 10px-radius Carbon overlay card."""
+
     def __init__(self, parent, animate):
         super().__init__(parent)
         self.setObjectName("voiceCard")
         self.setStyleSheet(
-            f"QFrame#voiceCard {{ background: {RAISED}; border: 1px solid {LINE};"
-            " border-radius: 20px; }"
+            f"QFrame#voiceCard {{ background: {SURFACE}; border: 1px solid {LINE_STRONG};"
+            " border-radius: 10px; }"
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 16, 24, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 14, 20, 16)
+        layout.setSpacing(10)
 
-        brand = QLabel("ATLAS")
-        brand.setFont(_font(["Silkscreen", "Consolas"], 16))
-        brand.setStyleSheet(f"color: {TEXT};")
-        self.status = _StatusPill(self, "listening", animate)
+        brand = QLabel("atlas")
+        brand.setFont(_font(["Silkscreen", "Consolas"], 14))
+        brand.setStyleSheet(f"color: {TEXT}; background: transparent;")
+        self.status = _StatusBadge(self, "listening", animate)
         header = QHBoxLayout()
         header.addWidget(brand)
         header.addStretch()
         header.addWidget(self.status)
         layout.addLayout(header)
 
-        self.speech = _Caption(_font(["Literata", "Georgia"], 17, italic=True))
-        self.answer = _Caption(_font(["Literata", "Georgia"], 20))
+        self.speech = _Caption(_font(["Golos Text", "Segoe UI"], 15, weight=QFont.Weight.Medium))
+        self.answer = _Caption(_font(["Golos Text", "Segoe UI"], 17, weight=QFont.Weight.Normal))
         self.separator = QFrame()
         self.separator.setFixedHeight(1)
         self.separator.setStyleSheet(f"background: {LINE};")
@@ -207,14 +242,13 @@ class _Card(QFrame):
         listening = phase == "listening"
         answering = phase == "answering"
         if listening and not speech:
-            speech = "Говорите…"
+            speech = "Speak…"
             speech_color = MUTED
         else:
             speech_color = TEXT if listening else MUTED
 
-        body_width = width - 48
-        # Budget for the header, padding, divider and spacing between both captions.
-        body_height = height - 108
+        body_width = width - 40
+        body_height = height - 96
         if speech:
             speech_height = body_height // 4 if answering and answer else body_height
             self.speech.set_caption(speech, speech_color, body_width, speech_height)
@@ -248,12 +282,19 @@ class _OverlayWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
 
-        for name in ("Commissioner-SemiBold.ttf", "Literata-Italic.ttf",
-                     "Literata-Regular.ttf", "Silkscreen-Regular.ttf"):
-            QFontDatabase.addApplicationFont(str(FONTS_DIR / name))
+        for name in (
+            "GolosText-Regular.ttf",
+            "GolosText-Medium.ttf",
+            "GolosText-SemiBold.ttf",
+            "GolosText-Bold.ttf",
+            "Silkscreen-Regular.ttf",
+        ):
+            font_path = FONTS_DIR / name
+            if font_path.is_file():
+                QFontDatabase.addApplicationFont(str(font_path))
 
         animate = bool(self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate))
-        self._idle = _StatusPill(self, "idle", animate)
+        self._idle = _StatusBadge(self, "idle", animate)
         self.card = _Card(self, animate)
         self.card.hide()
         self._fade = None
@@ -264,10 +305,8 @@ class _OverlayWindow(QWidget):
             self._fade = QVariantAnimation(self)
             self._fade.setStartValue(0.0)
             self._fade.setEndValue(1.0)
-            self._fade.setDuration(170)
-            curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
-            curve.addCubicBezierSegment(QPointF(.2, .7), QPointF(.2, 1), QPointF(1, 1))
-            self._fade.setEasingCurve(curve)
+            self._fade.setDuration(180)
+            self._fade.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutCubic))
             self._fade.valueChanged.connect(opacity.setOpacity)
 
         screen = QApplication.primaryScreen()
@@ -292,7 +331,7 @@ class _OverlayWindow(QWidget):
             self._idle.adjustSize()
             self._idle.move((self.width() - self._idle.width()) // 2, bottom - self._idle.height())
         else:
-            width = min(600, self.width() - 48)
+            width = min(580, self.width() - 48)
             self.card.render(self._phase, self._speech_text, self._agent_text, width, bottom - 24)
             self.card.move((self.width() - width) // 2, bottom - self.card.height())
 
@@ -320,11 +359,11 @@ class _OverlayWindow(QWidget):
             self._apply_phase("answering")
         elif kind == "status":
             text = msg.get("text", "")
-            if "Ожидание" in text or "Запуск" in text:
+            if "Idle" in text or "Waiting" in text or "Starting" in text:
                 self._apply_phase("idle")
-            elif any(word in text for word in ("Слушаю", "Говорите")):
+            elif any(word in text for word in ("Listening", "Speak")):
                 self._apply_phase("listening")
-            elif any(word in text for word in ("Дума", "Анализ", "Говорю")):
+            elif any(word in text for word in ("Thinking", "Working", "Speaking")):
                 self._apply_phase("working")
 
     def _apply_phase(self, name):

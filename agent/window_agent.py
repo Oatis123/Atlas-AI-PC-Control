@@ -67,13 +67,13 @@ async def agent_node(state: AgentState) -> dict:
         )
         logging.warning(f"⚠️ [Window Agent] Лимит шагов ({MAX_STEPS}) исчерпан — останавливаю.")
         return {"messages": state["messages"] + [AIMessage(content=(
-            f"FAILURE: лимит в {MAX_STEPS} действий исчерпан, задача не подтверждена. "
-            f"Результат последнего действия: {_short(last_result, 300)}"
+            f"FAILURE: step limit ({MAX_STEPS}) reached, task not confirmed. "
+            f"Last action result: {_short(last_result, 300)}"
         ))]}
 
     for msg in state["messages"]:
         if getattr(msg, "type", "") == "ai" and not getattr(msg, "content", "") and getattr(msg, "tool_calls", None):
-            msg.content = "Вызываю инструменты..."
+            msg.content = "Calling tools..."
 
     logging.info(f"[Window Agent] Сообщений в истории: {len(state['messages'])}")
     t0 = time.time()
@@ -139,11 +139,11 @@ async def tool_node(state: AgentState) -> dict:
         if tc["name"] == "capture_window" and isinstance(obs, dict) and "screenshot_data" in obs:
             w, h = obs.get("width"), obs.get("height")
             tool_results.append(ToolMessage(
-                content=f"Скриншот получен ({w}x{h} px). Координаты для кликов бери прямо с него.",
+                content=f"Screenshot captured ({w}x{h} px). Read click coordinates directly from it.",
                 tool_call_id=tc["id"],
             ))
             image_msgs.append(HumanMessage(content=[
-                {"type": "text", "text": f"Скриншот окна ({w}x{h} px):"},
+                {"type": "text", "text": f"Window screenshot ({w}x{h} px):"},
                 {"type": "image_url", "image_url": {"url": f"data:{obs['mime_type']};base64,{obs['screenshot_data']}"}},
             ]))
             logging.info(f"[Window Agent] capture_window за {dt:.2f}с → {w}x{h}")
@@ -184,7 +184,7 @@ async def request_to_window_agent(req: str, first_shot: dict) -> str:
         # Отдельным сообщением: tool_node подменяет старые скриншоты заглушкой целиком,
         # текст задачи при этом должен остаться.
         shot_msg = HumanMessage(content=[
-            {"type": "text", "text": f"Скриншот окна сейчас ({first_shot['width']}x{first_shot['height']} px) — это твой первый capture_window:"},
+            {"type": "text", "text": f"Current window screenshot ({first_shot['width']}x{first_shot['height']} px) — this is your initial capture_window:"},
             {"type": "image_url", "image_url": {"url": f"data:{first_shot['mime_type']};base64,{first_shot['screenshot_data']}"}},
         ])
         input_data = {"messages": [SystemMessage(prompt), HumanMessage(content=req), shot_msg]}

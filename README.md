@@ -21,7 +21,9 @@ Multi-agent AI system for automating Windows PCs via PowerShell, screenshot-driv
 - **Multi-Language Input Emulation** — Handles Unicode text input (including Cyrillic, CJK, and symbols) via clipboard injection to avoid keyboard layout and UWP window constraints.
 - **REST API & Background Queue** — Exposes a FastAPI server supporting both synchronous task execution and asynchronous background task dispatch.
 - **WebSocket Integration Client** — Connects to external orchestrators (such as Vivion) to stream task status updates and return asynchronous tool results.
-- **Local Voice Interface & Overlay** — Desktop voice mode with Vosk wake-word detection, faster-whisper transcription, Silero TTS / gTTS output, auto-downloaded voice weights, and a custom desktop subtitle overlay.
+- **Local & Cloud English Voice Interface** — Full English voice pipeline with Vosk wake-word detection (`"atlas"`), lightweight local STT/TTS (`faster-whisper` `base.en` + `Kokoro ONNX EN` / `gTTS` with automatic CUDA/CPU selection), or OpenRouter cloud STT/TTS (`openai/whisper-large-v3-turbo` + `qwen/qwen3-tts-1.7b`), plus a PySide6 subtitle overlay.
+- **Dual-Mode MCP Server** — Exposes Atlas over `stdio` or `streamable-http` / `sse` (`mcp_server.py`) with switchable modes: `orchestrator` (`execute_pc_task` + `get_agent_status`), `tools` (direct PowerShell & GUI tools), or `both`.
+- **Standalone GUI Setup Wizard** — Zero-dependency `tkinter` installer (`AtlasSetupWizard.exe` / `install.bat`) that can download the repository from GitHub, create `venv`, configure `.env`, pre-download voice models, register MCP clients (Claude Desktop / Cursor), and create shortcuts.
 
 ## Architecture
 
@@ -78,6 +80,18 @@ Multi-agent AI system for automating Windows PCs via PowerShell, screenshot-driv
 
 ### Installation
 
+#### Option 1: Standalone GUI Installer (Recommended)
+
+Run `installer\dist\AtlasSetupWizard.exe` (works standalone on any Windows 10/11 PC with Python 3.10–3.12 installed — it automatically downloads the repository from GitHub if needed) or double-click `install.bat` inside a cloned repository.
+
+The wizard walks you through:
+1. Target directory & install profile (`Full` or `Headless API + MCP`).
+2. `OPENROUTER_API_KEY` entry and online key validation.
+3. English voice pipeline settings (`local` lightweight vs `cloud` via OpenRouter, Whisper model, CUDA/CPU, wake word).
+4. MCP server mode (`both`, `orchestrator`, or `tools`), automatic registration for Claude Desktop / Cursor, and Desktop shortcuts.
+
+#### Option 2: Manual Installation
+
 ```bash
 git clone https://github.com/Oatis123/Atlas-AI-PC-Control.git
 cd Atlas-AI-PC-Control
@@ -90,13 +104,58 @@ pip install -r requirements.txt
 
 ## Configuration
 
-Create a `.env` file in the project root:
+Create a `.env` file in the project root (or let the Setup Wizard generate it):
 
 | Variable | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
-| `OPENROUTER_API_KEY` | Yes | — | API key used by `agent/models/openrouter_models.py` to call LLM and VLM models via OpenRouter |
+| `OPENROUTER_API_KEY` | Yes | — | API key used by `agent/models/openrouter_models.py` and OpenRouter cloud voice |
+| `VOICE_MODE` | No | `local` | `local` (Vosk EN + faster-whisper + Kokoro EN) or `cloud` (OpenRouter STT/TTS) |
+| `WHISPER_LOCAL_MODEL` | No | `base.en` | Local faster-whisper model (`tiny.en`, `base.en`, `small.en`) |
+| `KOKORO_VOICE` | No | `af_sarah` | Local Kokoro ONNX voice preset (`af_sarah`, `af_bella`, `am_michael`, etc.) |
+| `VOICE_DEVICE` | No | `auto` | Compute device for local voice (`auto`, `cuda`, `cpu`) |
+| `WAKE_WORD` | No | `atlas` | Wake word for voice activation |
+| `OPENROUTER_STT_MODEL` | No | `openai/whisper-large-v3-turbo` | OpenRouter STT model when `VOICE_MODE=cloud` |
+| `OPENROUTER_TTS_MODEL` | No | `qwen/qwen3-tts-1.7b` | OpenRouter TTS model when `VOICE_MODE=cloud` |
+| `OPENROUTER_TTS_VOICE` | No | `vivian` | Voice preset for OpenRouter TTS |
+| `ATLAS_MCP_MODE` | No | `both` | Default MCP mode (`orchestrator`, `tools`, or `both`) |
 
 ## Usage
+
+### MCP Server (Claude Desktop, Cursor, Antigravity, etc.)
+
+Start the MCP server (`stdio` by default):
+
+```bash
+python mcp_server.py --mode both --transport stdio
+```
+
+Modes:
+- `orchestrator` — exposes `execute_pc_task` (sync or background), `get_agent_status` (live progress, steps, and result), and `clear_agent_history`.
+- `tools` — exposes direct Windows/PowerShell/GUI tools (`execute_bash_command`, `get_open_windows`, `find_application_name`, `start_application`, `interact_with_window`, `capture_window`, `click_window`, `scroll_window`, `simulate_keyboard`, `waiting`, `search_web`).
+- `both` — exposes both orchestrator and direct tools.
+
+Example `mcpServers` config:
+
+```json
+{
+  "mcpServers": {
+    "atlas-pc-control": {
+      "command": "C:\\Path\\To\\Atlas-AI-PC-Control\\venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\Path\\To\\Atlas-AI-PC-Control\\mcp_server.py",
+        "--mode", "both",
+        "--transport", "stdio"
+      ]
+    }
+  }
+}
+```
+
+For HTTP/SSE clients:
+
+```bash
+python mcp_server.py --mode both --transport streamable-http --host 127.0.0.1 --port 8000
+```
 
 ### API Server
 
