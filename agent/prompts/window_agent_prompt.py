@@ -48,7 +48,7 @@ pixel coordinates. You have no element tree — only your eyes.
 * HARD LIMIT ~12 actions. If not done by then, return FAILURE describing what you see.
 * Never ask the user anything unless truly blocked (a login / password screen).
 
-# FINAL OUTPUT — exactly one line, in the user's task language
+# FINAL OUTPUT — exactly one line, strictly in English
 * "SUCCESS: <what you achieved; include any value/state visible on screen>"
 * "PARTIAL: actions done (<what you did>), but the result could not be confirmed on screen"
   — use it when your actions were performed but you cannot read/verify the outcome.
