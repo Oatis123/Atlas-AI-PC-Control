@@ -12,6 +12,22 @@ from agent.tools.web_tools import search_web
 from agent.tools.useful_tools import waiting
 from agent.tools.screen_tools import get_screenshot_tool
 from agent.window_agent import interact_with_window
+from agent.memory.scenario_store import (
+    extract_open_processes,
+    format_scenarios_for_orchestrator,
+    get_scenario_store,
+)
+from agent.memory.scenario_extractor import schedule_scenario_extraction
+from agent.memory.trace import (
+    consume_last_window_steps,
+    get_current_trace,
+    mark_stuck_loop,
+    record_orchestrator_step,
+    reset_trace,
+    set_final_answer,
+    set_matched_scenario_ids,
+    start_trace,
+)
 import langchain
 import asyncio
 import json
@@ -112,6 +128,7 @@ async def agent_node(state):
 
     stuck_signature = _detect_stuck_loop(state["messages"])
     if stuck_signature:
+        mark_stuck_loop()
         logging.warning(
             f"⚠️ [LOOP GUARD] Инструмент повторно вызывается с теми же аргументами и "
             f"возвращает ошибку: {stuck_signature}. Прерываю цикл."
@@ -225,15 +242,39 @@ async def tool_node(state: AgentState) -> dict:
                 new_tool_results.append(ToolMessage(content=tool_confirmation, tool_call_id=tool_call["id"]))
                 
                 current_screenshot_ids.append(tool_call["id"])
+                record_orchestrator_step(tool_call["name"], tool_call.get("args", {}), "Screenshot provided", ok=True)
             else:
                 observation = await tool.ainvoke(tool_call["args"])
                 elapsed = time.time() - tool_start_time
                 logging.info(f"⏱️ [TOOL TIME] Инструмент '{tool_call['name']}' выполнен за {elapsed:.4f} сек.")
                 logging.info(f"Результат '{tool_call['name']}': {_short(observation)}")
-                new_tool_results.append(ToolMessage(content=str(observation), tool_call_id=tool_call["id"]))
+                obs_str = str(observation)
+                new_tool_results.append(ToolMessage(content=obs_str, tool_call_id=tool_call["id"]))
+                win_steps = consume_last_window_steps() if tool_call["name"] == "interact_with_window" else None
+                obs_upper = obs_str.lstrip().upper()
+                step_ok = not (
+                    obs_str.startswith("Ошибка")
+                    or obs_upper.startswith(("FAILURE", "PARTIAL", "NEED_INFO"))
+                )
+                record_orchestrator_step(
+                    tool_call["name"],
+                    tool_call.get("args", {}),
+                    obs_str,
+                    ok=step_ok,
+                    window_steps=win_steps,
+                )
         except Exception as tool_err:
             logging.error(f"Ошибка вызова инструмента {tool_call['name']}: {tool_err}")
-            new_tool_results.append(ToolMessage(content=f"Ошибка вызова инструмента: {tool_err}", tool_call_id=tool_call["id"]))
+            err_msg = f"Ошибка вызова инструмента: {tool_err}"
+            new_tool_results.append(ToolMessage(content=err_msg, tool_call_id=tool_call["id"]))
+            win_steps = consume_last_window_steps() if tool_call["name"] == "interact_with_window" else None
+            record_orchestrator_step(
+                tool_call["name"],
+                tool_call.get("args", {}),
+                err_msg,
+                ok=False,
+                window_steps=win_steps,
+            )
         
         if tool_call["name"] in tools_to_hide:
             current_ids_to_hide.append(tool_call["id"])
@@ -284,23 +325,84 @@ config = {"recursion_limit": 200}
 #for chunk in graph.stream(input_data, stream_mode="values", config=config):
 #    print(chunk, end="", flush=True)
 
-def _system_message() -> SystemMessage:
-    """Системный промпт + снимок открытых окон на момент запроса: оркестратору не
-    нужен отдельный вызов get_open_windows (это целый раунд LLM, ~1 с)."""
+def _extract_user_query(req: List) -> str:
+    """Return the text of the latest user request from a message list."""
+    for item in reversed(req):
+        if isinstance(item, str):
+            return item
+        if isinstance(item, HumanMessage):
+            content = item.content
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                parts = [
+                    part.get("text", "") if isinstance(part, dict) else str(part)
+                    for part in content
+                    if not (isinstance(part, dict) and part.get("type") == "image_url")
+                ]
+                return " ".join(p for p in parts if p).strip()
+    return ""
+
+
+def _build_system_message(user_query: str = "") -> tuple[SystemMessage, str, list[int]]:
+    """Системный промпт + снимок открытых окон + релевантные сохранённые сценарии."""
     try:
         windows = get_open_windows.invoke({})
     except Exception as e:
         windows = f"(не удалось получить список окон: {e})"
-    return SystemMessage(
+
+    workflows_block = ""
+    matched_ids: list[int] = []
+    if user_query.strip():
+        try:
+            open_procs = extract_open_processes(windows)
+            scenarios = get_scenario_store().search(user_query, open_processes=open_procs, limit=3)
+            if scenarios:
+                matched_ids = [sc["id"] for sc in scenarios]
+                formatted = format_scenarios_for_orchestrator(scenarios)
+                workflows_block = (
+                    "\n# 6. RELEVANT LEARNED WORKFLOWS (hints from past successful runs — adapt to current request)\n"
+                    f"{formatted}\n"
+                )
+                logging.info(
+                    f"[ScenarioMemory] Подгружено {len(scenarios)} сценариев: "
+                    f"{[sc['title'] for sc in scenarios]}"
+                )
+        except Exception as e:
+            logging.warning(f"[ScenarioMemory] Ошибка поиска сценариев: {e}")
+
+    sys_msg = SystemMessage(
         f"{prompt}\n# 5. OPEN WINDOWS RIGHT NOW (snapshot taken when this request arrived)\n{windows}\n"
+        f"{workflows_block}"
     )
+    return sys_msg, windows, matched_ids
+
+
+def _system_message(user_query: str = "") -> SystemMessage:
+    sys_msg, _, _ = _build_system_message(user_query)
+    return sys_msg
+
+
+def _extract_final_text(messages: list[BaseMessage] | None) -> str:
+    if not messages:
+        return ""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and msg.content and msg.content != "Calling tools...":
+            return msg.content if isinstance(msg.content, str) else str(msg.content)
+    return str(getattr(messages[-1], "content", ""))
 
 
 async def request_to_agent_async(req: List):
     logging.info(f"Получен новый запрос: {req}")
-    
+
+    user_query = _extract_user_query(req)
+    sys_msg, windows_text, matched_ids = _build_system_message(user_query)
+    trace_token = start_trace(user_query, windows_text)
+    if matched_ids:
+        set_matched_scenario_ids(matched_ids)
+
     try:
-        input_data = {"messages": [_system_message()] + req}
+        input_data = {"messages": [sys_msg] + req}
         logging.info("Данные для графа подготовлены.")
         logging.info("Вызов графа в асинхронном потоковом режиме...")
         
@@ -318,30 +420,36 @@ async def request_to_agent_async(req: List):
 
         logging.info("Граф успешно отработал.")
 
+        result_messages = None
         if final_answer:
-            answer = final_answer.get("messages")
-            logging.info(f"Ответ извлечён из финального узла: {_fmt_msg(answer[-1]) if answer else None}")
-            return answer
+            result_messages = final_answer.get("messages")
+            logging.info(f"Ответ извлечён из финального узла: {_fmt_msg(result_messages[-1]) if result_messages else None}")
         elif last_chunk and "agent" in last_chunk:
             agent_messages = last_chunk["agent"].get("messages", [])
             if agent_messages and isinstance(agent_messages[-1], AIMessage):
-                answer = [agent_messages[-1]]
-                logging.info(f"Прямой текстовый ответ агента: {_fmt_msg(answer[-1])}")
-                return answer
+                result_messages = [agent_messages[-1]]
+                logging.info(f"Прямой текстовый ответ агента: {_fmt_msg(result_messages[-1])}")
         else:
             logging.warning("Граф завершил работу, но не вернул никакого ответа.")
-            return None
+
+        if result_messages is not None:
+            set_final_answer(_extract_final_text(result_messages))
+            schedule_scenario_extraction(get_current_trace())
+        return result_messages
 
     except Exception as e:
         logging.error(f"Произошла ошибка при обработке запроса: {req}", exc_info=True)
         raise e
+    finally:
+        reset_trace(trace_token)
     
 def request_to_agent_sync(req: List):
     logging.info(f"Получен новый запрос (sync): {req}")
     import asyncio
     
     req_messages = [HumanMessage(content=c) if isinstance(c, str) else c for c in req]
-    input_data = {"messages": [_system_message()] + req_messages}
+    user_query = _extract_user_query(req_messages)
+    input_data = {"messages": [_system_message(user_query)] + req_messages}
     
     response = asyncio.run(graph.ainvoke(input=input_data, config=config))
     

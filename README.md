@@ -18,6 +18,7 @@ Multi-agent AI system for automating Windows PCs via PowerShell, screenshot-driv
 
 - **Hybrid Terminal & GUI Control** — Prioritizes PowerShell command execution for file, process, and system operations, delegating UI tasks to a dedicated Window Agent.
 - **Screenshot-Driven Window Agent (VLM)** — Captures the target window, performs keyboard actions, scrolling, and pixel clicks via a vision-language model (`agent/window_agent.py`), and re-captures to verify results across native Windows, Electron/Chromium apps, and games.
+- **Workflow Scenario Memory (SQLite + FTS5)** — Automatically distills successful multi-step runs in the background using `deepseek/deepseek-v4.1-flash`, stores parameterized workflows and bilingual EN/RU tags in `state/scenarios.db`, retrieves top matches via FTS5 + open-process boost with zero vector DB overhead, and feeds process-scoped `window_hints` (keyboard shortcuts and semantic UI cues, never pixel coordinates) directly to the Window Agent.
 - **Multi-Language Input Emulation** — Handles Unicode text input (including Cyrillic, CJK, and symbols) via clipboard injection to avoid keyboard layout and UWP window constraints.
 - **REST API & Background Queue** — Exposes a FastAPI server supporting both synchronous task execution and asynchronous background task dispatch.
 - **WebSocket Integration Client** — Connects to external orchestrators (such as Vivion) to stream task status updates and return asynchronous tool results.
@@ -41,13 +42,13 @@ Multi-agent AI system for automating Windows PCs via PowerShell, screenshot-driv
                │                                           │
                └─────────────────────┬─────────────────────┘
                                      ▼
-                       ┌───────────────────────────┐
-                       │     Atlas Main Agent      │
-                       │  LangGraph / OpenRouter   │
-                       └─────────────┬─────────────┘
-                                     │
-              ┌──────────────────────┴──────────────────────┐
-              ▼                                             ▼
+                       ┌───────────────────────────┐      ┌───────────────────────────┐
+                       │     Atlas Main Agent      │◄────►│   Scenario Memory         │
+                       │  LangGraph / OpenRouter   │      │  SQLite + FTS5 / Trace    │
+                       └─────────────┬─────────────┘      └─────────────┬─────────────┘
+                                     │                                  │
+              ┌──────────────────────┴──────────────────────┐           │ (app_hints)
+              ▼                                             ▼           ▼
 ┌───────────────────────────┐                 ┌───────────────────────────┐
 │   Terminal (PowerShell)   │                 │   Window Agent (GUI)      │
 │   execute_bash_command    │                 │   interact_with_window    │
@@ -65,6 +66,7 @@ Multi-agent AI system for automating Windows PCs via PowerShell, screenshot-driv
 | Layer | Technology |
 | :--- | :--- |
 | Agent Orchestration | LangGraph, LangChain, OpenRouter |
+| Workflow Memory | SQLite (WAL + FTS5), ContextVar tracing, DeepSeek V4.1 Flash |
 | GUI Automation | Vision-language model (OpenRouter), OpenCV, Pillow |
 | API & Realtime | FastAPI, Uvicorn, WebSockets |
 | Voice & Overlay | Vosk, faster-whisper, Silero TTS / gTTS, WebRTC VAD, Pygame |
@@ -204,14 +206,17 @@ Atlas-AI-PC-Control/
 ├── agent/
 │   ├── agent.py                 # Main LangGraph agent and tool router
 │   ├── window_agent.py          # Screenshot-driven VLM window agent
+│   ├── memory/                  # SQLite+FTS5 scenario store, tracer, background extractor
 │   ├── models/                  # OpenRouter model configurations
-│   ├── prompts/                 # System prompts for main and window agents
+│   ├── prompts/                 # System prompts for main, window, and extractor agents
 │   └── tools/                   # PowerShell, vision, screen, and web tools
 ├── assets/
 │   ├── fonts/                   # Overlay fonts
 │   └── sounds/                  # Voice activation audio cues
 ├── gui/
 │   └── overlay.py               # Desktop voice and subtitle overlay
+├── state/                       # Runtime SQLite scenario memory (scenarios.db)
+├── tests/                       # Unit tests for scenario memory and tracing
 ├── utils/
 │   ├── logging_setup.py         # Logging configuration
 │   ├── media_utils.py           # Media and playback helpers

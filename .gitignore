@@ -29,3 +29,6 @@ vosk-model-small-en-us-0.15
 build/
 installer/dist/
 *.spec
+state/*.db
+state/*.db-wal
+state/*.db-shm
