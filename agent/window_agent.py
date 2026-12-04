@@ -18,9 +18,11 @@ from typing import TypedDict
 
 from agent.models.openrouter_models import haiku_55 as window_model
 from agent.tools.vision_control_tools import capture_window, click_window, scroll_window
-from agent.tools.pc_control_tools import simulate_keyboard
+from agent.tools.pc_control_tools import simulate_keyboard, _find_hwnd, _process_name
 from agent.tools.useful_tools import waiting
 from agent.prompts.window_agent_prompt import window_agent_prompt as prompt
+from agent.memory.scenario_store import format_hints_for_window_agent, get_scenario_store
+from agent.memory.trace import finish_window_trace, record_window_step, start_window_trace
 
 # Logging is configured once by utils.logging_setup.setup_logging() at process
 # start (see main.py / server.py). Fall back to a basic console config only when
@@ -126,13 +128,17 @@ async def tool_node(state: AgentState) -> dict:
         t0 = time.time()
         logging.info(f"[Window Agent] Выполнение: {tc['name']}({tc.get('args', {})})")
         if tool is None:
-            tool_results.append(ToolMessage(content=f"Ошибка: неизвестный инструмент '{tc['name']}'.", tool_call_id=tc["id"]))
+            err_msg = f"Ошибка: неизвестный инструмент '{tc['name']}'."
+            tool_results.append(ToolMessage(content=err_msg, tool_call_id=tc["id"]))
+            record_window_step(tc["name"], tc.get("args", {}), err_msg, ok=False)
             continue
         try:
             obs = await tool.ainvoke(tc["args"])
         except Exception as e:
             logging.error(f"[Window Agent] Ошибка инструмента {tc['name']}: {e}")
-            tool_results.append(ToolMessage(content=f"Ошибка вызова инструмента: {e}", tool_call_id=tc["id"]))
+            err_msg = f"Ошибка вызова инструмента: {e}"
+            tool_results.append(ToolMessage(content=err_msg, tool_call_id=tc["id"]))
+            record_window_step(tc["name"], tc.get("args", {}), err_msg, ok=False)
             continue
         dt = time.time() - t0
 
@@ -146,12 +152,17 @@ async def tool_node(state: AgentState) -> dict:
                 {"type": "text", "text": f"Window screenshot ({w}x{h} px):"},
                 {"type": "image_url", "image_url": {"url": f"data:{obs['mime_type']};base64,{obs['screenshot_data']}"}},
             ]))
+            record_window_step(tc["name"], tc.get("args", {}), f"Screenshot {w}x{h}", ok=True)
             logging.info(f"[Window Agent] capture_window за {dt:.2f}с → {w}x{h}")
         else:
-            if isinstance(obs, dict) and "error" in obs:
+            is_err = isinstance(obs, dict) and "error" in obs
+            if is_err:
                 obs = f"Ошибка: {obs['error']}"
+            obs_str = str(obs)
+            ok = not (is_err or obs_str.startswith("Ошибка"))
+            record_window_step(tc["name"], tc.get("args", {}), obs_str, ok=ok)
             logging.info(f"[Window Agent] {tc['name']} за {dt:.2f}с → {_short(obs)}")
-            tool_results.append(ToolMessage(content=str(obs), tool_call_id=tc["id"]))
+            tool_results.append(ToolMessage(content=obs_str, tool_call_id=tc["id"]))
 
     return {"messages": history + tool_results + image_msgs}
 
@@ -222,8 +233,25 @@ Returns "SUCCESS: ...", "PARTIAL: ..." (actions were already done — do NOT cal
             logging.info(f"[Tool: interact_with_window] Начальный скриншот не удался: {e}")
             return f"FAILURE: не удалось сделать скриншот окна '{win_name}': {e}"
 
-        req = json.dumps({"window_name": win_name, "task": task}, ensure_ascii=False)
-        result = await request_to_window_agent(req, first_shot)
+        req_payload: dict[str, str] = {"window_name": win_name, "task": task}
+        try:
+            hwnd = _find_hwnd(win_name)
+            proc = _process_name(hwnd) if hwnd else ""
+            if proc:
+                hints_scenarios = get_scenario_store().get_by_process(proc, limit=3)
+                hints_text = format_hints_for_window_agent(hints_scenarios)
+                if hints_text:
+                    req_payload["app_hints"] = hints_text
+                    logging.info(f"[Window Agent] Подгружены подсказки для {proc} ({len(hints_scenarios)} шт.)")
+        except Exception as hint_err:
+            logging.debug(f"[Window Agent] Не удалось загрузить app_hints для '{win_name}': {hint_err}")
+
+        req = json.dumps(req_payload, ensure_ascii=False)
+        win_token = start_window_trace()
+        try:
+            result = await request_to_window_agent(req, first_shot)
+        finally:
+            finish_window_trace(win_token)
         if result.lstrip().upper().startswith("PARTIAL"):
             result += (" [NOTE: the actions were already performed — do NOT call "
                        "interact_with_window again for this task; report the outcome.]")

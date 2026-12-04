@@ -2,7 +2,7 @@
 ; Compile with: iscc installer\atlas_installer.iss
 
 #define MyAppName "Atlas AI PC Control"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Atlas AI"
 #define MyAppExeName "AtlasSetupWizard.exe"
 
