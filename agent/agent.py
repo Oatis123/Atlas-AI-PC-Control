@@ -33,6 +33,8 @@ from utils.agent_events import emit_agent_event
 import langchain
 import asyncio
 import json
+import os
+import httpx
 
 tools = [
          find_application_name,
@@ -50,7 +52,7 @@ tools = [
          interact_with_desktop]
 
 tools_by_name = {tool.name: tool for tool in tools}
-model_with_tools = deepseek_v41_flash.bind_tools(tools)
+model_with_tools = glm_53_flash.bind_tools(tools)
 
 
 # Logging is configured once by utils.logging_setup.setup_logging() at process
@@ -130,6 +132,62 @@ def _detect_stuck_loop(messages, threshold=3):
     return None
 
 
+_provider_log_tasks: set[asyncio.Task] = set()
+
+
+async def _fetch_and_log_openrouter_provider(gen_id: str) -> None:
+    """Best-effort background lookup of the actual upstream OpenRouter provider."""
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key or not gen_id:
+        return
+    url = f"https://openrouter.ai/api/v1/generation?id={gen_id}"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            for delay in (3.0, 6.0, 12.0):
+                await asyncio.sleep(delay)
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    data = (resp.json() or {}).get("data") or {}
+                    provider = data.get("provider_name")
+                    if provider:
+                        logging.info(
+                            f"🛰️ [LLM PROVIDER] id={gen_id} | provider={provider} | "
+                            f"model={data.get('model')} | latency={data.get('latency')}ms"
+                        )
+                        return
+                elif resp.status_code != 404:
+                    logging.debug(f"[LLM PROVIDER] lookup HTTP {resp.status_code} for {gen_id}")
+                    return
+    except Exception as e:
+        logging.debug(f"[LLM PROVIDER] lookup failed for {gen_id}: {e}")
+
+
+def _log_llm_response_meta(response: BaseMessage, elapsed: float) -> None:
+    meta = getattr(response, "response_metadata", None) or {}
+    usage = getattr(response, "usage_metadata", None) or {}
+    out_details = usage.get("output_token_details") or {}
+    gen_id = meta.get("id")
+    model_name = meta.get("model_name")
+    finish_reason = meta.get("finish_reason")
+    cost = meta.get("cost")
+    reasoning_tok = out_details.get("reasoning")
+    cost_str = f"${cost:.6f}" if isinstance(cost, (int, float)) else str(cost)
+    logging.info(
+        f"⏱️ [LLM TIME] Ответ модели получен за {elapsed:.4f} сек. "
+        f"Содержит tool_calls: {bool(getattr(response, 'tool_calls', None))} | "
+        f"model={model_name} | id={gen_id} | finish={finish_reason} | "
+        f"r_tok={reasoning_tok} | cost={cost_str}"
+    )
+    if gen_id and meta.get("model_provider") == "openrouter":
+        try:
+            task = asyncio.create_task(_fetch_and_log_openrouter_provider(gen_id))
+            _provider_log_tasks.add(task)
+            task.add_done_callback(_provider_log_tasks.discard)
+        except RuntimeError:
+            pass
+
+
 async def agent_node(state):
     logging.info("--- Вход в agent_node ---")
 
@@ -169,7 +227,7 @@ async def agent_node(state):
         raise RuntimeError("Ошибка OpenRouter: превышен лимит запросов (429). Попробуйте позже.")
 
     elapsed = time.time() - model_start_time
-    logging.info(f"⏱️ [LLM TIME] Ответ модели получен за {elapsed:.4f} сек. Содержит tool_calls: {bool(getattr(response, 'tool_calls', None))}")
+    _log_llm_response_meta(response, elapsed)
     
     # 2. КРИТИЧЕСКИ ВАЖНО: склеиваем старую историю с новым ответом!
     return {"messages": state["messages"] + [response]}

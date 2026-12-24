@@ -71,7 +71,10 @@ haiku_55 = ChatOpenRouter(
 
 glm_53_flash = ChatOpenRouter(
     model="z-ai/glm-5.3-flash",
-    openrouter_provider={"order": ["wafer/us", "baseten/fp8", "friendli"]},
+    openrouter_provider={
+        "order": ["wafer/us", "baseten/fp8", "friendli"],
+        "allow_fallbacks": False,
+    },
     reasoning={"effort": "low"}
 )
 
