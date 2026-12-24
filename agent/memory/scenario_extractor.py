@@ -40,12 +40,12 @@ def should_extract(trace: dict[str, Any] | None) -> bool:
     if final_answer.startswith(("Failed.", "Error executing", "Error:")):
         return False
 
-    # Require at least one succeeded step and no failed/partial Window Agent delegation
+    # Require at least one succeeded step and no failed/partial Window or Desktop Agent delegation
     any_ok = False
     for step in steps:
         if step.get("ok"):
             any_ok = True
-        if step.get("tool") == "interact_with_window":
+        if step.get("tool") in ("interact_with_window", "interact_with_desktop"):
             res = str(step.get("result") or "").lstrip()
             if res.upper().startswith(("FAILURE", "PARTIAL", "NEED_INFO")) or res.startswith("Ошибка"):
                 return False

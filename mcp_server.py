@@ -63,7 +63,7 @@ class TaskRecord:
 _TASKS: dict[str, TaskRecord] = {}
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
 _SESSION_HISTORY: list[BaseMessage] = []
-_MAX_HISTORY_TURNS = 10
+_MAX_HISTORY_MESSAGES = int(os.getenv("MCP_MAX_HISTORY_MESSAGES", "20"))
 
 
 def _extract_final_text(messages: list[BaseMessage] | None) -> str:
@@ -109,8 +109,8 @@ async def _run_orchestrator_task(task_id: str, prompt: str) -> str:
 
         _SESSION_HISTORY.append(HumanMessage(content=prompt))
         _SESSION_HISTORY.append(AIMessage(content=result_text))
-        if len(_SESSION_HISTORY) > _MAX_HISTORY_TURNS * 2:
-            del _SESSION_HISTORY[: -(_MAX_HISTORY_TURNS * 2)]
+        if len(_SESSION_HISTORY) > _MAX_HISTORY_MESSAGES:
+            del _SESSION_HISTORY[:-_MAX_HISTORY_MESSAGES]
 
         rec.status = "completed"
         rec.current_step = "Completed"
@@ -202,6 +202,8 @@ def _register_direct_tools(mcp: MCPServer) -> None:
     from agent.tools.vision_control_tools import (
         capture_window as _capture_tool,
         click_window as _click_tool,
+        drag_window as _drag_tool,
+        move_window as _move_tool,
         scroll_window as _scroll_tool,
     )
     from agent.tools.web_tools import search_web as _web_tool
@@ -238,17 +240,65 @@ def _register_direct_tools(mcp: MCPServer) -> None:
         return await _capture_tool.ainvoke({"name": name, "settle": settle})
 
     @mcp.tool()
-    async def click_window(name: str, x: int, y: int, button: str = "left") -> str:
-        """Click at window-relative pixel coordinates (x, y) in the target window."""
-        return await _click_tool.ainvoke({"name": name, "x": x, "y": y, "button": button})
+    async def click_window(
+        name: str, x: int, y: int, button: str = "left", modifiers: str = ""
+    ) -> str:
+        """Click at window-relative pixel coordinates (x, y) in the target window (left/double/triple/right/middle, optional modifiers like 'ctrl' or 'shift')."""
+        return await _click_tool.ainvoke(
+            {"name": name, "x": x, "y": y, "button": button, "modifiers": modifiers}
+        )
+
+    @mcp.tool()
+    async def move_window(name: str, x: int, y: int, duration: float = 0.2) -> str:
+        """Hover the mouse cursor at window-relative coordinates (x, y) without clicking."""
+        return await _move_tool.ainvoke(
+            {"name": name, "x": x, "y": y, "duration": duration}
+        )
+
+    @mcp.tool()
+    async def drag_window(
+        name: str,
+        from_x: int,
+        from_y: int,
+        to_x: int,
+        to_y: int,
+        button: str = "left",
+        duration: float = 0.5,
+        modifiers: str = "",
+    ) -> str:
+        """Drag from (from_x, from_y) to (to_x, to_y) in the target window (drag-and-drop, sliders, selection, panning, swipes)."""
+        return await _drag_tool.ainvoke(
+            {
+                "name": name,
+                "from_x": from_x,
+                "from_y": from_y,
+                "to_x": to_x,
+                "to_y": to_y,
+                "button": button,
+                "duration": duration,
+                "modifiers": modifiers,
+            }
+        )
 
     @mcp.tool()
     async def scroll_window(
-        name: str, x: int, y: int, direction: str = "down", amount: int = 5
+        name: str,
+        x: int,
+        y: int,
+        direction: str = "down",
+        amount: int = 5,
+        modifiers: str = "",
     ) -> str:
-        """Scroll at window-relative coordinates (x, y) in the target window."""
+        """Scroll at window-relative coordinates (x, y) in the target window (optional modifiers='ctrl' for zoom)."""
         return await _scroll_tool.ainvoke(
-            {"name": name, "x": x, "y": y, "direction": direction, "amount": amount}
+            {
+                "name": name,
+                "x": x,
+                "y": y,
+                "direction": direction,
+                "amount": amount,
+                "modifiers": modifiers,
+            }
         )
 
     @mcp.tool()

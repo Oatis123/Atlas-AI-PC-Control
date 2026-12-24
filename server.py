@@ -1,9 +1,13 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
 from langchain_core.messages import HumanMessage, BaseMessage
+
+load_dotenv()
 
 from utils.logging_setup import setup_logging
 setup_logging()
@@ -43,9 +47,9 @@ class CommandRequest(BaseModel):
     commands: list[str]
 
 
-# Sliding session history window (up to 15 user-agent request/response pairs)
-ENABLE_SESSION_HISTORY = False  # Temporarily disabled history across API calls
-MAX_HISTORY_TURNS = 15
+# Sliding session history window (configured via .env)
+ENABLE_SESSION_HISTORY = os.getenv("SERVER_ENABLE_SESSION_HISTORY", "false").strip().lower() in ("1", "true", "yes", "on")
+MAX_HISTORY_TURNS = int(os.getenv("SERVER_MAX_HISTORY_TURNS", "15"))
 SESSION_HISTORY: list[BaseMessage] = []
 
 

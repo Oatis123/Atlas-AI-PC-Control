@@ -171,6 +171,58 @@ class TraceIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t2["orchestrator_steps"][0]["window_steps"][0]["args"]["keys"], "B")
         self.assertIsNone(get_current_trace())
 
+    async def test_desktop_agent_tool_node_records_trace_steps(self) -> None:
+        from unittest.mock import patch
+        import agent.desktop_agent as desk_mod
+
+        fake_tool = AsyncMock()
+        fake_tool.ainvoke.return_value = "Pressed win+right"
+        fake_shot = AsyncMock()
+        fake_shot.ainvoke.return_value = {
+            "width": 1920,
+            "height": 803,
+            "mime_type": "image/jpeg",
+            "screenshot_data": "AAAA",
+        }
+        fake_state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "c1", "name": "press_keys", "args": {"keys": "win+right"}},
+                        {"id": "c2", "name": "capture_screen", "args": {"settle": True}},
+                        {"id": "c3", "name": "no_such_tool", "args": {}},
+                    ],
+                )
+            ]
+        }
+
+        tok = start_trace("drag file", "")
+        try:
+            wtok = start_window_trace()
+            try:
+                with patch.dict(
+                    desk_mod.tools_by_name,
+                    {"press_keys": fake_tool, "capture_screen": fake_shot},
+                    clear=False,
+                ):
+                    await desk_mod.tool_node(fake_state)
+            finally:
+                captured = finish_window_trace(wtok)
+            consumed = consume_last_window_steps()
+        finally:
+            reset_trace(tok)
+
+        self.assertEqual(len(captured), 3)
+        self.assertEqual(captured, consumed)
+        self.assertEqual(captured[0]["tool"], "press_keys")
+        self.assertTrue(captured[0]["ok"])
+        self.assertEqual(captured[1]["tool"], "capture_screen")
+        self.assertEqual(captured[1]["result"], "Screenshot 1920x803")
+        self.assertTrue(captured[1]["ok"])
+        self.assertEqual(captured[2]["tool"], "no_such_tool")
+        self.assertFalse(captured[2]["ok"])
+
 
 class ExtractorTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -212,6 +264,30 @@ class ExtractorTests(unittest.IsolatedAsyncioTestCase):
                         {"tool": "interact_with_window", "ok": True, "result": "SUCCESS: 2"},
                     ],
                     "final_answer": "The answer is 2.",
+                }
+            )
+        )
+        for bad_res in ("FAILURE: blocked", "PARTIAL: uncertain", "NEED_INFO: account", "Ошибка работы агента экрана: boom"):
+            self.assertFalse(
+                should_extract(
+                    {
+                        "orchestrator_steps": [
+                            {"tool": "execute_bash_command", "ok": True, "result": "ok"},
+                            {"tool": "interact_with_desktop", "ok": False, "result": bad_res},
+                        ],
+                        "final_answer": "Done.",
+                    }
+                ),
+                msg=f"Expected False for interact_with_desktop result={bad_res!r}",
+            )
+        self.assertTrue(
+            should_extract(
+                {
+                    "orchestrator_steps": [
+                        {"tool": "execute_bash_command", "ok": True, "result": "ok"},
+                        {"tool": "interact_with_desktop", "ok": True, "result": "SUCCESS: file dragged"},
+                    ],
+                    "final_answer": "Uploaded.",
                 }
             )
         )

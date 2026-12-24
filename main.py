@@ -10,8 +10,11 @@ import pyaudio
 import pygame
 import vosk
 import webrtcvad
-from langchain_core.messages import HumanMessage
+from dotenv import load_dotenv
+from langchain_core.messages import HumanMessage, SystemMessage
 from openai import BadRequestError
+
+load_dotenv()
 
 from utils.logging_setup import setup_logging
 
@@ -19,6 +22,7 @@ setup_logging()
 
 from agent.agent import request_to_agent_async
 from gui.overlay import SubtitleOverlay
+from utils.agent_events import set_event_listener
 from utils.media_utils import (
     back_media,
     down,
@@ -53,20 +57,40 @@ WAITING_SOUND = os.path.join(SOUNDS_DIR, "4115442.mp3")
 INPUT_SAMPLE_RATE = 16000
 INPUT_CHANNELS = 1
 INPUT_FORMAT = pyaudio.paInt16
-VAD_AGGRESSIVENESS = 3
+VAD_AGGRESSIVENESS = int(os.getenv("VAD_AGGRESSIVENESS", "2"))
 VAD_FRAME_MS = 30
 VAD_CHUNK_SIZE = int(INPUT_SAMPLE_RATE * (VAD_FRAME_MS / 1000.0))
-VAD_SILENCE_TIMEOUT_MS = 700
+VAD_SILENCE_TIMEOUT_MS = int(os.getenv("VAD_SILENCE_TIMEOUT_MS", "700"))
 VAD_PRE_BUFFER_MS = 300
+WHISPER_STREAM_ENABLED = os.getenv("WHISPER_STREAM_ENABLED", "true").strip().lower() not in ("0", "false", "no")
+WHISPER_STREAM_MIN_S = float(os.getenv("WHISPER_STREAM_MIN_S", "0.6"))
+WHISPER_STREAM_INTERVAL_S = float(os.getenv("WHISPER_STREAM_INTERVAL_S", "0.45"))
 WAKE_BLOCK_SIZE = 1024
 WAKE_PARTIAL_HOLD_S = 0.35
 QUICK_COMMAND_COOLDOWN_S = 0.8
 MAX_RETRIES = 20
 RETRY_DELAY_SECONDS = 2
 FOLLOW_UP_TIMEOUT_SECONDS = 3
+MAX_HISTORY_MESSAGES = int(os.getenv("MAIN_MAX_HISTORY_MESSAGES", "20"))
 
 chat_history = []
+
+
+def _trim_chat_history(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list:
+    """Keep a sliding window of up to max_messages without stale SystemMessages or orphaned tool calls."""
+    cleaned = [m for m in messages if not isinstance(m, SystemMessage)]
+    if len(cleaned) <= max_messages:
+        return cleaned
+
+    window = cleaned[-max_messages:]
+    for i, msg in enumerate(window):
+        if isinstance(msg, HumanMessage):
+            return window[i:]
+
+    # Fallback if a single turn exceeds max_messages: keep the latest message if safe.
+    return window[-1:] if window and getattr(window[-1], "type", "") != "tool" else []
 gui_queue = queue.Queue()
+set_event_listener(gui_queue.put)
 stop_event = threading.Event()
 
 pygame.mixer.init()
@@ -107,13 +131,67 @@ def listen_with_vad(audio_stream, activation_timeout=None) -> str:
     silent_frames_count = 0
     start_time = time.time()
 
-    # Lightweight Vosk runs alongside VAD only for live dictation preview in the overlay
-    live_rec = vosk.KaldiRecognizer(vosk_model, INPUT_SAMPLE_RATE)
+    # Use live rolling Whisper transcription in local mode (keeps Vosk for wake word / quick commands
+    # and as preview fallback when cloud STT is active).
+    use_whisper_stream = WHISPER_STREAM_ENABLED and voice_engines.cfg.stt_mode == "local"
+    live_rec = None if use_whisper_stream else vosk.KaldiRecognizer(vosk_model, INPUT_SAMPLE_RATE)
     live_parts = []
     last_preview = None
 
+    # Streaming Whisper state (single background worker, non-blocking to mic reads).
+    stream_lock = threading.Lock()
+    stream_busy = False
+    stream_thread = None
+    last_stream_submit_t = 0.0
+    last_speech_frame_count = 0
+    partial_text = ""
+    partial_covered_speech_frames = 0
+    min_stream_frames = max(1, int(frames_per_second * WHISPER_STREAM_MIN_S))
+
+    def _run_whisper_partial(audio_bytes: bytes, speech_frame_count: int):
+        nonlocal stream_busy, partial_text, partial_covered_speech_frames, last_preview
+        try:
+            text = voice_engines.transcribe_partial(audio_bytes, sample_rate=INPUT_SAMPLE_RATE)
+            with stream_lock:
+                partial_text = text
+                partial_covered_speech_frames = speech_frame_count
+                if text and text != last_preview:
+                    last_preview = text
+                    gui_queue.put({"type": "user_speech", "text": text})
+        except Exception as err:
+            print(f"Streaming Whisper preview error: {err}")
+        finally:
+            with stream_lock:
+                stream_busy = False
+
+    def _maybe_submit_whisper_partial():
+        nonlocal stream_busy, stream_thread, last_stream_submit_t
+        if not use_whisper_stream or not is_speaking:
+            return
+        if len(speech_frames) < min_stream_frames:
+            return
+        now = time.time()
+        if (now - last_stream_submit_t) < WHISPER_STREAM_INTERVAL_S:
+            return
+        with stream_lock:
+            if stream_busy or last_speech_frame_count <= partial_covered_speech_frames:
+                return
+            stream_busy = True
+            covered = last_speech_frame_count
+            snapshot = b"".join(speech_frames)
+        last_stream_submit_t = now
+        stream_thread = threading.Thread(
+            target=_run_whisper_partial,
+            args=(snapshot, covered),
+            daemon=True,
+        )
+        stream_thread.start()
+
     def _push_preview(chunk):
         nonlocal last_preview
+        if use_whisper_stream:
+            _maybe_submit_whisper_partial()
+            return
         try:
             if live_rec.AcceptWaveform(chunk):
                 seg = json.loads(live_rec.Result()).get("text", "").strip()
@@ -151,6 +229,7 @@ def listen_with_vad(audio_stream, activation_timeout=None) -> str:
                     is_speaking = True
                     speech_frames.extend(list(pre_buffer))
                 speech_frames.append(chunk)
+                last_speech_frame_count = len(speech_frames)
                 _push_preview(chunk)
                 silent_frames_count = 0
             else:
@@ -173,9 +252,45 @@ def listen_with_vad(audio_stream, activation_timeout=None) -> str:
     if not speech_frames or not is_speaking:
         return "__timeout__"
 
-    print(f"Transcribing speech ({voice_engines.cfg.stt_mode})...")
+    # Wait briefly for any in-flight partial pass so we can reuse it if it already covers all speech.
+    if stream_thread is not None and stream_thread.is_alive():
+        stream_thread.join(timeout=2.5)
+
+    if use_whisper_stream:
+        with stream_lock:
+            cached_text = partial_text
+            covered_all_speech = partial_covered_speech_frames >= last_speech_frame_count
+
+        if covered_all_speech:
+            if cached_text:
+                print(f"Reused streaming Whisper transcript (0ms final wait): {cached_text!r}")
+                gui_queue.put({"type": "user_speech", "text": cached_text})
+                return cached_text
+            if partial_covered_speech_frames > 0:
+                print("No real speech detected in streaming Whisper pass — ignoring noise.")
+                if last_preview:
+                    gui_queue.put({"type": "user_speech", "text": ""})
+                return "__timeout__"
+
+        audio_data = b"".join(speech_frames)
+        # Skip duplicate Silero check here — _transcribe_local already runs vad_filter=True.
+        print("Finalizing speech (local Whisper)...")
+        command = voice_engines.transcribe(audio_data, sample_rate=INPUT_SAMPLE_RATE, check_speech=False)
+        if not command and last_preview:
+            gui_queue.put({"type": "user_speech", "text": ""})
+        elif command:
+            gui_queue.put({"type": "user_speech", "text": command})
+        return command if command else "__timeout__"
+
     audio_data = b"".join(speech_frames)
-    command = voice_engines.transcribe(audio_data, sample_rate=INPUT_SAMPLE_RATE)
+    if not voice_engines.has_speech(audio_data, sample_rate=INPUT_SAMPLE_RATE):
+        print("No real speech detected (Silero VAD) — ignoring noise.")
+        if last_preview:
+            gui_queue.put({"type": "user_speech", "text": ""})
+        return "__timeout__"
+
+    print(f"Transcribing speech ({voice_engines.cfg.stt_mode})...")
+    command = voice_engines.transcribe(audio_data, sample_rate=INPUT_SAMPLE_RATE, check_speech=False)
 
     if command:
         gui_queue.put({"type": "user_speech", "text": command})
@@ -274,6 +389,7 @@ async def voice_assistant_logic():
 
                 print(f"Executing request: '{command}'")
                 chat_history.append(HumanMessage(content=command))
+                chat_history = _trim_chat_history(chat_history)
                 gui_queue.put({"type": "phase", "name": "working"})
                 response_history = None
                 for attempt in range(MAX_RETRIES):
@@ -301,7 +417,7 @@ async def voice_assistant_logic():
                     for m in response_history:
                         for k in ("reasoning_content", "reasoning_details", "reasoning"):
                             getattr(m, "additional_kwargs", {}).pop(k, None)
-                    chat_history = response_history
+                    chat_history = _trim_chat_history(response_history)
                     response_text = response_history[-1].content
                     if isinstance(response_text, list):
                         response_text = response_text[0]["text"]

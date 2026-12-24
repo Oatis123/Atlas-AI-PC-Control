@@ -18,6 +18,7 @@ import pygame
 import torch
 from dotenv import load_dotenv
 from faster_whisper import WhisperModel
+from faster_whisper.vad import VadOptions, get_speech_timestamps
 from gtts import gTTS
 
 from utils.model_setup import ensure_kokoro_models
@@ -75,6 +76,12 @@ class VoiceConfig:
     openrouter_stt_model: str
     openrouter_tts_model: str
     openrouter_tts_voice: str
+    vad_threshold: float = 0.55
+    vad_min_speech_ms: int = 250
+    vad_min_silence_ms: int = 500
+    vad_speech_pad_ms: int = 200
+    whisper_beam_size: int = 5
+    whisper_stream_beam_size: int = 5
 
     @classmethod
     def from_env(cls) -> "VoiceConfig":
@@ -100,6 +107,12 @@ class VoiceConfig:
             openrouter_stt_model=os.getenv("OPENROUTER_STT_MODEL", "openai/whisper-large-v3-turbo").strip(),
             openrouter_tts_model=os.getenv("OPENROUTER_TTS_MODEL", "qwen/qwen3-tts-1.7b").strip(),
             openrouter_tts_voice=os.getenv("OPENROUTER_TTS_VOICE", "vivian").strip(),
+            vad_threshold=float(os.getenv("SILERO_VAD_THRESHOLD", "0.55")),
+            vad_min_speech_ms=int(os.getenv("SILERO_VAD_MIN_SPEECH_MS", "250")),
+            vad_min_silence_ms=int(os.getenv("SILERO_VAD_MIN_SILENCE_MS", "500")),
+            vad_speech_pad_ms=int(os.getenv("SILERO_VAD_SPEECH_PAD_MS", "200")),
+            whisper_beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "5")),
+            whisper_stream_beam_size=int(os.getenv("WHISPER_STREAM_BEAM_SIZE", "5")),
         )
 
 
@@ -109,6 +122,7 @@ class VoiceEngines:
     def __init__(self, config: VoiceConfig | None = None):
         self.cfg = config or VoiceConfig.from_env()
         self._whisper_model: WhisperModel | None = None
+        self._whisper_lock = threading.Lock()
         self._kokoro_model = None
 
         if self.cfg.device_pref == "cpu":
@@ -159,8 +173,43 @@ class VoiceEngines:
         self._kokoro_model = Kokoro(model_path, voices_path)
         logger.info("Local Kokoro ONNX TTS ready.")
 
-    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> str:
+    def _vad_options(self) -> VadOptions:
+        return VadOptions(
+            threshold=self.cfg.vad_threshold,
+            min_speech_duration_ms=self.cfg.vad_min_speech_ms,
+            min_silence_duration_ms=self.cfg.vad_min_silence_ms,
+            speech_pad_ms=self.cfg.vad_speech_pad_ms,
+        )
+
+    def has_speech(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> bool:
+        """Check via Silero VAD (bundled with faster-whisper) whether audio contains real speech."""
+        if not pcm16_bytes:
+            return False
+        try:
+            audio_np = np.frombuffer(pcm16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+            timestamps = get_speech_timestamps(
+                audio_np,
+                vad_options=self._vad_options(),
+                sampling_rate=sample_rate,
+            )
+            return bool(timestamps)
+        except Exception as err:
+            logger.warning("Silero VAD check failed (%s); allowing audio through.", err)
+            return True
+
+    def transcribe(
+        self,
+        pcm16_bytes: bytes,
+        sample_rate: int = 16000,
+        *,
+        check_speech: bool = True,
+        beam_size: int | None = None,
+    ) -> str:
         """Transcribe English speech from raw PCM16 mono audio bytes."""
+        if check_speech and not self.has_speech(pcm16_bytes, sample_rate=sample_rate):
+            logger.info("Silero VAD rejected non-speech audio (%.2fs).", len(pcm16_bytes) / max(sample_rate * 2, 1))
+            return ""
+
         if self.cfg.stt_mode == "openrouter":
             try:
                 return self._transcribe_openrouter(pcm16_bytes, sample_rate)
@@ -168,14 +217,56 @@ class VoiceEngines:
                 logger.warning("OpenRouter STT failed (%s) — falling back to local Whisper.", err)
                 self._init_local_whisper()
 
-        return self._transcribe_local(pcm16_bytes)
+        return self._transcribe_local(pcm16_bytes, beam_size=beam_size)
 
-    def _transcribe_local(self, pcm16_bytes: bytes) -> str:
+    def transcribe_partial(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> str:
+        """Fast local Whisper transcription for live streaming previews while speaking."""
+        if not pcm16_bytes or self.cfg.stt_mode != "local":
+            return ""
+        # Cap partial window to trailing 25s to keep GPU inference bounded on long monologues.
+        max_bytes = sample_rate * 2 * 25
+        if len(pcm16_bytes) > max_bytes:
+            pcm16_bytes = pcm16_bytes[-max_bytes:]
+            # Keep 16-bit PCM sample alignment.
+            if len(pcm16_bytes) % 2:
+                pcm16_bytes = pcm16_bytes[1:]
+        return self._transcribe_local(
+            pcm16_bytes,
+            beam_size=self.cfg.whisper_stream_beam_size,
+            temperature=0.0,
+        )
+
+    def _transcribe_local(
+        self,
+        pcm16_bytes: bytes,
+        beam_size: int | None = None,
+        temperature: float | tuple[float, ...] | None = None,
+    ) -> str:
         if self._whisper_model is None:
             self._init_local_whisper()
         audio_np = np.frombuffer(pcm16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-        segments, _ = self._whisper_model.transcribe(audio_np, language="en")
-        return "".join(seg.text for seg in segments).strip()
+        effective_beam = self.cfg.whisper_beam_size if beam_size is None else beam_size
+        kwargs: dict = {
+            "language": "en",
+            "beam_size": effective_beam,
+            "vad_filter": True,
+            "vad_parameters": self._vad_options(),
+            "condition_on_previous_text": False,
+        }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        with self._whisper_lock:
+            segments, _ = self._whisper_model.transcribe(audio_np, **kwargs)
+            kept: list[str] = []
+            for seg in segments:
+                if seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0:
+                    logger.info("Dropped low-confidence segment %r (no_speech=%.2f, logprob=%.2f)", seg.text, seg.no_speech_prob, seg.avg_logprob)
+                    continue
+                if seg.compression_ratio > 2.4:
+                    logger.info("Dropped repetitive hallucination %r (ratio=%.2f)", seg.text, seg.compression_ratio)
+                    continue
+                kept.append(seg.text)
+        return "".join(kept).strip()
 
     def _transcribe_openrouter(self, pcm16_bytes: bytes, sample_rate: int) -> str:
         wav_bytes = _pcm16_to_wav_bytes(pcm16_bytes, sample_rate=sample_rate)

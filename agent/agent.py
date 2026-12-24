@@ -12,6 +12,7 @@ from agent.tools.web_tools import search_web
 from agent.tools.useful_tools import waiting
 from agent.tools.screen_tools import get_screenshot_tool
 from agent.window_agent import interact_with_window
+from agent.desktop_agent import interact_with_desktop
 from agent.memory.scenario_store import (
     extract_open_processes,
     format_scenarios_for_orchestrator,
@@ -28,6 +29,7 @@ from agent.memory.trace import (
     set_matched_scenario_ids,
     start_trace,
 )
+from utils.agent_events import emit_agent_event
 import langchain
 import asyncio
 import json
@@ -36,11 +38,16 @@ tools = [
          find_application_name,
          start_application,
          get_open_windows,
+         maximize_window,
+         minimize_window,
+         restore_window,
+         close_window,
          execute_bash_command,
          waiting,
         #  get_screenshot_tool,
          search_web,
-         interact_with_window]
+         interact_with_window,
+         interact_with_desktop]
 
 tools_by_name = {tool.name: tool for tool in tools}
 model_with_tools = deepseek_v41_flash.bind_tools(tools)
@@ -250,7 +257,7 @@ async def tool_node(state: AgentState) -> dict:
                 logging.info(f"Результат '{tool_call['name']}': {_short(observation)}")
                 obs_str = str(observation)
                 new_tool_results.append(ToolMessage(content=obs_str, tool_call_id=tool_call["id"]))
-                win_steps = consume_last_window_steps() if tool_call["name"] == "interact_with_window" else None
+                win_steps = consume_last_window_steps() if tool_call["name"] in ("interact_with_window", "interact_with_desktop") else None
                 obs_upper = obs_str.lstrip().upper()
                 step_ok = not (
                     obs_str.startswith("Ошибка")
@@ -267,7 +274,7 @@ async def tool_node(state: AgentState) -> dict:
             logging.error(f"Ошибка вызова инструмента {tool_call['name']}: {tool_err}")
             err_msg = f"Ошибка вызова инструмента: {tool_err}"
             new_tool_results.append(ToolMessage(content=err_msg, tool_call_id=tool_call["id"]))
-            win_steps = consume_last_window_steps() if tool_call["name"] == "interact_with_window" else None
+            win_steps = consume_last_window_steps() if tool_call["name"] in ("interact_with_window", "interact_with_desktop") else None
             record_orchestrator_step(
                 tool_call["name"],
                 tool_call.get("args", {}),
@@ -400,6 +407,7 @@ async def request_to_agent_async(req: List):
     trace_token = start_trace(user_query, windows_text)
     if matched_ids:
         set_matched_scenario_ids(matched_ids)
+    emit_agent_event({"type": "active_agent", "agent": "Atlas", "role": "orchestrator", "reset": True})
 
     try:
         input_data = {"messages": [sys_msg] + req}

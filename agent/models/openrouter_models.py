@@ -69,6 +69,12 @@ haiku_55 = ChatOpenRouter(
     reasoning={"effort": "none"}
 )
 
+glm_53_flash = ChatOpenRouter(
+    model="z-ai/glm-5.3-flash",
+    openrouter_provider={"order": ["wafer/us", "baseten/fp8", "friendli"]},
+    reasoning={"effort": "low"}
+)
+
 vlm_vision = ChatOpenRouter(
     model="qwen/qwen3.7-plus",
     temperature=0.6,

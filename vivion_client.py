@@ -1,19 +1,50 @@
 import asyncio
+import inspect
 import json
 import logging
+import os
 import websockets
 
 logger = logging.getLogger("VivionClient")
 
 
+def _resolve_ws_url(explicit_url: str | None) -> str:
+    if explicit_url:
+        return explicit_url
+    env_ws = os.getenv("VIVION_CORE_WS", "").strip()
+    if env_ws:
+        return env_ws
+    base = os.getenv("CLOUD_CORE_URL", os.getenv("CORE_URL", "http://127.0.0.1:2026")).strip().rstrip("/")
+    if base.startswith("https://"):
+        ws_base = "wss://" + base[len("https://"):]
+    elif base.startswith("http://"):
+        ws_base = "ws://" + base[len("http://"):]
+    else:
+        ws_base = base
+    return f"{ws_base}/ws/integrations"
+
+
+def _ws_connect(ws_url: str, headers: dict[str, str]):
+    params = inspect.signature(websockets.connect).parameters
+    kwargs = {"ping_interval": 20, "ping_timeout": 20}
+    if headers:
+        if "additional_headers" in params:
+            kwargs["additional_headers"] = headers
+        else:
+            kwargs["extra_headers"] = headers
+    return websockets.connect(ws_url, **kwargs)
+
+
 class VivionClient:
     def __init__(
         self,
-        ws_url: str = "ws://127.0.0.1:2026/ws/integrations",
+        ws_url: str | None = None,
         integration_name: str = "AI_PC_Control",
         rest_url: str = "http://127.0.0.1:5050",
     ):
-        self.ws_url = ws_url
+        self.ws_url = _resolve_ws_url(ws_url)
+        token = os.getenv("VIVION_API_TOKEN", "").strip()
+        self.headers = {"Authorization": f"Bearer {token}"} if token else {}
         self.integration_name = integration_name
         self.rest_url = rest_url
         self.websocket = None
@@ -37,7 +68,7 @@ class VivionClient:
         while self._running:
             try:
                 logger.info(f"Connecting to Vivion WebSocket at {self.ws_url}...")
-                async with websockets.connect(self.ws_url) as ws:
+                async with _ws_connect(self.ws_url, self.headers) as ws:
                     self.websocket = ws
                     logger.info("Connected to Vivion WebSocket.")
                     await self._send_init()
@@ -50,7 +81,7 @@ class VivionClient:
                 if not self._running:
                     break
                 logger.warning(
-                    f"WebSocket connection lost ({e}). Retrying in 5 seconds..."
+                    f"WebSocket connection lost ({e!r}). Retrying in 5 seconds..."
                 )
                 await asyncio.sleep(5)
 
@@ -63,10 +94,10 @@ class VivionClient:
             except Exception as e:
                 logger.error(f"Failed to send WS message: {e}")
                 raise
-            else:
-                logger.warning(
-                    "Cannot send WS message: WebSocket is disconnected."
-                )
+        else:
+            logger.warning(
+                "Cannot send WS message: WebSocket is disconnected."
+            )
 
     async def _send_init(self):
         init_payload = {

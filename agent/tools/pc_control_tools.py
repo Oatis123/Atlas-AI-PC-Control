@@ -495,6 +495,104 @@ def _focus_window(win, settle: float = 0.3) -> bool:
     time.sleep(settle)
     return True
 
+_SW_MINIMIZE = 6
+_SW_MAXIMIZE = 3
+_SW_RESTORE = 9
+_WM_CLOSE = 0x0010
+
+
+def _drop_hwnd_cache(hwnd) -> None:
+    stale = [k for k, v in _HWND_CACHE.items() if v == hwnd]
+    for k in stale:
+        _HWND_CACHE.pop(k, None)
+
+
+@tool
+def maximize_window(name: str) -> str:
+    """Maximizes an open window to full screen (instant Win32 call, no VLM needed).
+
+    Args:
+        name (str): Window title (or substring / process name without `[exe]`).
+    """
+    hwnd = _find_hwnd(name)
+    if not hwnd:
+        return f"Ошибка: окно '{name}' не найдено."
+    title = _window_title(hwnd) or name
+    _user32.ShowWindow(hwnd, _SW_MAXIMIZE)
+    time.sleep(0.15)
+    if _user32.IsZoomed(hwnd):
+        return f"Окно '{title}' развёрнуто на весь экран."
+    return f"Команда разворачивания отправлена окну '{title}'."
+
+
+@tool
+def minimize_window(name: str) -> str:
+    """Minimizes an open window to the taskbar (instant Win32 call, no VLM needed).
+
+    Use this instead of `interact_with_window` — the Window Agent cannot take a final
+    confirmation screenshot of a minimized window without restoring it.
+
+    Args:
+        name (str): Window title (or substring / process name without `[exe]`).
+    """
+    hwnd = _find_hwnd(name)
+    if not hwnd:
+        return f"Ошибка: окно '{name}' не найдено."
+    title = _window_title(hwnd) or name
+    _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+    time.sleep(0.15)
+    if _user32.IsIconic(hwnd):
+        return f"Окно '{title}' свёрнуто."
+    return f"Команда сворачивания отправлена окну '{title}'."
+
+
+@tool
+def restore_window(name: str) -> str:
+    """Restores a minimized or maximized window back to its normal size and brings it to front.
+
+    Args:
+        name (str): Window title (or substring / process name without `[exe]`).
+    """
+    hwnd = _find_hwnd(name)
+    if not hwnd:
+        return f"Ошибка: окно '{name}' не найдено."
+    title = _window_title(hwnd) or name
+    _user32.ShowWindow(hwnd, _SW_RESTORE)
+    time.sleep(0.15)
+    try:
+        _user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    return f"Окно '{title}' восстановлено."
+
+
+@tool
+def close_window(name: str) -> str:
+    """Gracefully closes an open window by sending WM_CLOSE (instant Win32 call, no VLM needed).
+
+    If the app displays a confirmation dialog (e.g. 'Save changes?'), the window stays
+    open and this tool tells you so you can handle it with `interact_with_window`.
+
+    Args:
+        name (str): Window title (or substring / process name without `[exe]`).
+    """
+    hwnd = _find_hwnd(name)
+    if not hwnd:
+        return f"Ошибка: окно '{name}' не найдено."
+    title = _window_title(hwnd) or name
+    _user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0)
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        if not _user32.IsWindow(hwnd) or not _user32.IsWindowVisible(hwnd):
+            _drop_hwnd_cache(hwnd)
+            return f"Окно '{title}' закрыто."
+        time.sleep(0.1)
+    return (
+        f"Запрос на закрытие отправлен окну '{title}', но оно всё ещё открыто "
+        "(возможно, появился диалог подтверждения вроде «Сохранить изменения?»)."
+    )
+
+
 @tool
 def simulate_keyboard(name: str, keys: str) -> str:
     """

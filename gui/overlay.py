@@ -1,10 +1,10 @@
-"""Click-through Atlas voice overlay styled with oatis-style v3.2 (Carbon)."""
+"""Click-through Atlas voice overlay styled with oatis-style v4.1 (Chassis & Display, Carbon)."""
 
 import queue
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QByteArray, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QTextLayout, QTextOption
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -18,34 +18,33 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui.agent_cursor import AgentCursorOverlay
+
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
-# oatis-style v3.2 Carbon tokens
+# oatis-style v4.1 Carbon tokens (matte anodized aluminum, zero tinted-border pills)
+BG = "#0B0B0C"
 SURFACE = "#141416"
-RAISED = "#1C1C20"
-OLED = "#060607"
-LINE = "#26262B"
-LINE_STRONG = "#42424A"
-MUTED = "#92929C"
-TEXT = "#F2F2F4"
+RAISED = "#1D1D21"
+LINE = "#26262C"
+LINE_STRONG = "#383842"
+CONTROL_LINE = "#565662"
+TEXT = "#F0F0F3"
 PROSE = "#D4D4DC"
-GLACIER = "#73A1D4"
-GLACIER_WASH = "#15202E"
-OCHRE = "#E6A94A"
-OCHRE_WASH = "#261E11"
+MUTED = "#B0B0BC"
+DIM = "#777785"
+GLACIER = "#86B3E6"
+OCHRE = "#E8AC4F"
+OK = "#5CC492"
 
 STATUS = {
     "idle": (
         "Idle",
         MUTED,
-        SURFACE,
-        LINE,
         '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     ),
     "listening": (
         "Listening",
-        GLACIER,
-        GLACIER_WASH,
         GLACIER,
         '<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/>'
         '<rect x="9" y="2" width="6" height="13" rx="3"/>',
@@ -53,19 +52,17 @@ STATUS = {
     "working": (
         "Working",
         OCHRE,
-        OCHRE_WASH,
-        OCHRE,
         '<path d="M12 3a9 9 0 1 1-9 9"/>',
     ),
     "answering": (
         "Atlas",
         GLACIER,
-        GLACIER_WASH,
-        GLACIER,
         '<path d="M21 16a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14'
         'a2 2 0 0 1 2 2zM8 8h8M8 13h5"/>',
     ),
 }
+
+_MAX_VISIBLE_AGENTS = 4
 
 
 def _font(families, size, *, weight=QFont.Weight.Normal):
@@ -76,8 +73,30 @@ def _font(families, size, *, weight=QFont.Weight.Normal):
     return font
 
 
+class _StatusDot(QWidget):
+    """7px matte status dot (oatis-style v4.1 — replaces static left stripes)."""
+
+    def __init__(self, color: str, parent=None):
+        super().__init__(parent)
+        self._color = QColor(color)
+        self.setFixedSize(7, 7)
+
+    def set_color(self, color: str):
+        c = QColor(color)
+        if c != self._color:
+            self._color = c
+            self.update()
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._color)
+        painter.drawEllipse(QRectF(0, 0, 7, 7))
+
+
 class _StatusBadge(QFrame):
-    """Compact 6px-radius industrial status indicator."""
+    """Compact 6px-radius matte status indicator."""
 
     def __init__(self, parent, phase, animate):
         super().__init__(parent)
@@ -107,17 +126,17 @@ class _StatusBadge(QFrame):
         if phase == self._phase:
             return
         self._phase = phase
-        label, color, fill, border, icon = STATUS[phase]
+        label, color, icon = STATUS[phase]
         self.setStyleSheet(
-            f"QFrame#statusBadge {{ background: {fill}; border: 1px solid {border};"
+            f"QFrame#statusBadge {{ background: {RAISED}; border: 1px solid {LINE_STRONG};"
             " border-radius: 6px; }"
-            f" QLabel {{ color: {color}; background: transparent; }}"
+            f" QLabel {{ color: {TEXT}; background: transparent; }}"
         )
         self.label.setText(label)
         svg = (
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"'
-            f' stroke="{color}" stroke-width="1.75" stroke-linecap="round"'
-            f' stroke-linejoin="round">{icon}</svg>'
+            f' stroke="{color}" stroke-width="1.6" stroke-linecap="square"'
+            f' stroke-linejoin="miter">{icon}</svg>'
         )
         self._svg.load(QByteArray(svg.encode("utf-8")))
         self._spin.stop()
@@ -142,6 +161,79 @@ class _StatusBadge(QFrame):
         if self._phase == "working" and self._animate:
             painter.rotate(self._spin.currentValue())
         self._svg.render(painter, QRectF(-7, -7, 14, 14))
+
+
+class _AgentChip(QFrame):
+    """Matte 6px-radius chip displaying an active or completed agent name."""
+
+    def __init__(self, name: str, active: bool, parent=None):
+        super().__init__(parent)
+        self.setObjectName("agentChip")
+        dot_color = OCHRE if active else OK
+        text_color = TEXT if active else MUTED
+        border_color = CONTROL_LINE if active else LINE
+
+        self.setStyleSheet(
+            f"QFrame#agentChip {{ background: {RAISED}; border: 1px solid {border_color};"
+            " border-radius: 6px; }"
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 3, 9, 3)
+        layout.setSpacing(6)
+
+        dot = _StatusDot(dot_color, self)
+        label = QLabel(name, self)
+        label.setFont(_font(["Golos Text", "Segoe UI"], 12, weight=QFont.Weight.Medium if active else QFont.Weight.Normal))
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setStyleSheet(f"color: {text_color}; background: transparent; border: 0;")
+        layout.addWidget(dot)
+        layout.addWidget(label)
+
+
+class _AgentTrail(QWidget):
+    """Compact horizontal chain of agents invoked during the current turn."""
+
+    _HEIGHT = 26
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._signature = None
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(6)
+        self.setFixedHeight(self._HEIGHT)
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self._HEIGHT)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def _clear(self):
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def set_agents(self, agents: list[str], active_agent: str):
+        visible = agents[-_MAX_VISIBLE_AGENTS:]
+        sig = (tuple(visible), active_agent)
+        if sig == self._signature:
+            return
+        self._signature = sig
+        self._clear()
+
+        for idx, name in enumerate(visible):
+            if idx > 0:
+                arrow = QLabel("→", self)
+                arrow.setFont(_font(["Golos Text", "Segoe UI"], 12))
+                arrow.setStyleSheet(f"color: {DIM}; background: transparent;")
+                self._layout.addWidget(arrow)
+            self._layout.addWidget(_AgentChip(name, active=(name == active_agent), parent=self))
+        self._layout.addStretch()
 
 
 class _Caption(QWidget):
@@ -187,8 +279,16 @@ class _Caption(QWidget):
             layout.endLayout()
             if self._overflow:
                 break
-        self.setFixedHeight(len(self._lines) * self._line_height)
+        self._height = len(self._lines) * self._line_height + (4 if self._lines else 0)
+        self.setFixedHeight(self._height)
+        self.updateGeometry()
         self.update()
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), getattr(self, "_height", 0))
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
     def paintEvent(self, _):
         painter = QPainter(self)
@@ -203,7 +303,7 @@ class _Caption(QWidget):
 
 
 class _Card(QFrame):
-    """Floating 10px-radius Carbon overlay card."""
+    """Floating 10px-radius Carbon overlay panel."""
 
     def __init__(self, parent, animate):
         super().__init__(parent)
@@ -217,15 +317,22 @@ class _Card(QFrame):
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(10)
 
-        brand = QLabel("atlas")
-        brand.setFont(_font(["Silkscreen", "Consolas"], 14))
-        brand.setStyleSheet(f"color: {TEXT}; background: transparent;")
+        self.brand = QLabel("atlas")
+        self.brand.setFont(_font(["Silkscreen", "Consolas"], 14))
+        self.brand.setStyleSheet(f"color: {TEXT}; background: transparent;")
         self.status = _StatusBadge(self, "listening", animate)
         header = QHBoxLayout()
-        header.addWidget(brand)
+        header.addWidget(self.brand)
         header.addStretch()
         header.addWidget(self.status)
         layout.addLayout(header)
+
+        self.agent_trail = _AgentTrail(self)
+        self.agent_line = QFrame()
+        self.agent_line.setFixedHeight(1)
+        self.agent_line.setStyleSheet(f"background: {LINE};")
+        layout.addWidget(self.agent_trail)
+        layout.addWidget(self.agent_line)
 
         self.speech = _Caption(_font(["Golos Text", "Segoe UI"], 15, weight=QFont.Weight.Medium))
         self.answer = _Caption(_font(["Golos Text", "Segoe UI"], 17, weight=QFont.Weight.Normal))
@@ -236,11 +343,19 @@ class _Card(QFrame):
         layout.addWidget(self.separator)
         layout.addWidget(self.answer)
 
-    def render(self, phase, speech, answer, width, height):
+    def render(self, phase, speech, answer, agents, active_agent, width, height):
         self.setFixedWidth(width)
         self.status.set_phase(phase)
         listening = phase == "listening"
         answering = phase == "answering"
+        working = phase == "working"
+
+        show_agents = (working or answering) and bool(agents)
+        if show_agents:
+            self.agent_trail.set_agents(agents, active_agent if working else "")
+        self.agent_trail.setVisible(show_agents)
+        self.agent_line.setVisible(show_agents and bool(speech or (answering and answer)))
+
         if listening and not speech:
             speech = "Speak…"
             speech_color = MUTED
@@ -248,7 +363,8 @@ class _Card(QFrame):
             speech_color = TEXT if listening else MUTED
 
         body_width = width - 40
-        body_height = height - 96
+        reserved = 128 if show_agents else 96
+        body_height = max(48, height - reserved)
         if speech:
             speech_height = body_height // 4 if answering and answer else body_height
             self.speech.set_caption(speech, speech_color, body_width, speech_height)
@@ -259,7 +375,37 @@ class _Card(QFrame):
         self.speech.setVisible(bool(speech))
         self.answer.setVisible(answering and bool(answer))
         self.separator.setVisible(answering and bool(speech and answer))
-        self.setFixedHeight(self.layout().sizeHint().height())
+
+        # Compute card height explicitly (including QFrame border + layout margins)
+        # so the panel always expands upward with exact 16px bottom padding.
+        layout = self.layout()
+        layout.invalidate()
+        margins = layout.contentsMargins()
+        frame = self.contentsMargins()
+        spacing = layout.spacing()
+        header_h = max(self.brand.sizeHint().height(), self.status.minimumHeight(), self.status.sizeHint().height())
+        row_heights = [header_h]
+        if show_agents:
+            row_heights.append(self.agent_trail._HEIGHT)
+            if not self.agent_line.isHidden():
+                row_heights.append(1)
+        if not self.speech.isHidden():
+            row_heights.append(self.speech._height)
+        if not self.separator.isHidden():
+            row_heights.append(1)
+        if not self.answer.isHidden():
+            row_heights.append(self.answer._height)
+        exact_h = (
+            frame.top()
+            + frame.bottom()
+            + margins.top()
+            + margins.bottom()
+            + sum(row_heights)
+            + max(0, len(row_heights) - 1) * spacing
+        )
+        max_h = max(120, height)
+        self.setFixedHeight(min(max_h, exact_h))
+        layout.activate()
 
 
 class _OverlayWindow(QWidget):
@@ -271,6 +417,8 @@ class _OverlayWindow(QWidget):
         self._phase = "idle"
         self._speech_text = ""
         self._agent_text = ""
+        self._agents: list[str] = []
+        self._active_agent = "Atlas"
 
         self.setWindowFlags(
             Qt.FramelessWindowHint
@@ -297,6 +445,7 @@ class _OverlayWindow(QWidget):
         self._idle = _StatusBadge(self, "idle", animate)
         self.card = _Card(self, animate)
         self.card.hide()
+        self._agent_cursor = AgentCursorOverlay()
         self._fade = None
         if animate:
             opacity = QGraphicsOpacityEffect(self.card)
@@ -331,9 +480,17 @@ class _OverlayWindow(QWidget):
             self._idle.adjustSize()
             self._idle.move((self.width() - self._idle.width()) // 2, bottom - self._idle.height())
         else:
-            width = min(580, self.width() - 48)
-            self.card.render(self._phase, self._speech_text, self._agent_text, width, bottom - 24)
-            self.card.move((self.width() - width) // 2, bottom - self.card.height())
+            width = min(640, self.width() - 48)
+            self.card.render(
+                self._phase,
+                self._speech_text,
+                self._agent_text,
+                self._agents,
+                self._active_agent,
+                width,
+                bottom - 24,
+            )
+            self.card.move((self.width() - width) // 2, max(24, bottom - self.card.height()))
 
     def _drain(self):
         while True:
@@ -350,7 +507,26 @@ class _OverlayWindow(QWidget):
             if msg.get("reset", name == "idle"):
                 self._speech_text = ""
                 self._agent_text = ""
+                self._agents = []
+                self._active_agent = "Atlas"
+            elif name == "working" and not self._agents:
+                self._agents = ["Atlas"]
+                self._active_agent = "Atlas"
             self._apply_phase(name)
+        elif kind == "active_agent":
+            agent_name = str(msg.get("agent") or "Atlas").strip() or "Atlas"
+            role = msg.get("role", "")
+            if msg.get("reset"):
+                self._agents = [agent_name]
+            elif agent_name not in self._agents:
+                self._agents.append(agent_name)
+            self._active_agent = agent_name
+            if role in ("window", "desktop"):
+                self._agent_cursor.show_for(agent_name)
+            else:
+                self._agent_cursor.hide_cursor()
+            if self._phase == "working":
+                self._refresh()
         elif kind == "user_speech":
             self._speech_text = msg.get("text", "")
             self._apply_phase("listening" if self._phase == "idle" else self._phase)
@@ -373,6 +549,7 @@ class _OverlayWindow(QWidget):
         self._phase = name
         self._refresh()
         if name == "idle":
+            self._agent_cursor.hide_cursor()
             if self._fade is not None:
                 self._fade.stop()
             self.card.hide()
@@ -389,6 +566,7 @@ class _OverlayWindow(QWidget):
             QApplication.quit()
 
     def closeEvent(self, event):
+        self._agent_cursor.hide_cursor()
         try:
             self.stop_event_callback()
         except Exception:
