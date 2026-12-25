@@ -18,7 +18,7 @@ from langchain_core.tools import tool
 from langgraph.graph import END, StateGraph
 
 from agent.memory.trace import finish_window_trace, record_window_step, start_window_trace
-from agent.models.openrouter_models import glm_53_flash as desktop_model
+from agent.models.openrouter_models import glm_53_flash_vision as desktop_model
 from agent.prompts.desktop_agent_prompt import desktop_agent_prompt as prompt
 from agent.tools.desktop_control_tools import (
     capture_screen,

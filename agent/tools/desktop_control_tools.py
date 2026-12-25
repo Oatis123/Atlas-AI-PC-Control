@@ -18,6 +18,12 @@ from dotenv import load_dotenv
 from langchain_core.tools import tool
 from PIL import Image, ImageGrab
 
+from agent.tools.virtual_cursor import (
+    virtual_click,
+    virtual_drag,
+    virtual_move,
+    virtual_scroll,
+)
 from agent.tools.vision_control_tools import (
     _DRAG_BUTTONS,
     _hold_modifiers,
@@ -146,16 +152,7 @@ def click_screen(
     except Exception as e:
         return f"Ошибка: {e}"
     with _hold_modifiers(modifiers):
-        if btn == "double":
-            pyautogui.doubleClick(sx, sy)
-        elif btn == "triple":
-            pyautogui.tripleClick(sx, sy)
-        elif btn == "right":
-            pyautogui.rightClick(sx, sy)
-        elif btn == "middle":
-            pyautogui.middleClick(sx, sy)
-        else:
-            pyautogui.click(sx, sy)
+        virtual_click(sx, sy, button=btn)
     time.sleep(0.3)
     mod_note = f" + {modifiers}" if modifiers else ""
     return f"Клик по экрану ({btn}{mod_note}) в ({x}, {y}) выполнен."
@@ -175,7 +172,7 @@ def move_screen(x: int, y: int, duration: float = 0.2) -> str:
     except Exception as e:
         return f"Ошибка: {e}"
     dur = max(0.0, min(float(duration), 2.0))
-    pyautogui.moveTo(sx, sy, duration=dur)
+    virtual_move(sx, sy, duration=dur)
     time.sleep(0.25)
     return f"Курсор наведён на ({x}, {y})."
 
@@ -216,15 +213,7 @@ def drag_screen(
 
     dur = max(0.1, min(float(duration), 3.0))
     with _hold_modifiers(modifiers):
-        pyautogui.moveTo(sx1, sy1)
-        time.sleep(0.05)
-        pyautogui.mouseDown(x=sx1, y=sy1, button=btn)
-        try:
-            time.sleep(0.08)
-            pyautogui.moveTo(sx2, sy2, duration=dur, tween=pyautogui.easeInOutQuad)
-            time.sleep(0.12)
-        finally:
-            pyautogui.mouseUp(button=btn)
+        virtual_drag(sx1, sy1, sx2, sy2, button=btn, duration=dur, settle_down_s=0.08, settle_up_s=0.12)
     time.sleep(0.35)
     mod_note = f" + {modifiers}" if modifiers else ""
     return f"Перетаскивание по экрану ({btn}{mod_note}) из ({from_x}, {from_y}) в ({to_x}, {to_y}) выполнено."
@@ -254,17 +243,8 @@ def scroll_screen(
         sx, sy = _to_desktop_xy(x, y)
     except Exception as e:
         return f"Ошибка: {e}"
-    pyautogui.moveTo(sx, sy)
-    ticks = max(1, int(amount)) * 120
     with _hold_modifiers(modifiers):
-        if direction == "up":
-            pyautogui.scroll(ticks)
-        elif direction == "down":
-            pyautogui.scroll(-ticks)
-        elif direction == "left":
-            pyautogui.hscroll(-ticks)
-        else:
-            pyautogui.hscroll(ticks)
+        virtual_scroll(sx, sy, direction=direction, amount=amount)
     time.sleep(0.3)
     mod_note = f" + {modifiers}" if modifiers else ""
     return f"Прокрутка {direction}{mod_note} в точке ({x}, {y}) выполнена."

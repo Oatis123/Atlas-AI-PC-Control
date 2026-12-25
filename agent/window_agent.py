@@ -20,7 +20,7 @@ from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
 from typing import TypedDict
 
-from agent.models.openrouter_models import glm_53_flash as window_model
+from agent.models.openrouter_models import glm_53_flash_vision as window_model
 from agent.tools.vision_control_tools import (
     capture_window,
     click_window,
@@ -380,10 +380,19 @@ Returns "SUCCESS: ...", "PARTIAL: ..." (actions were already done — do NOT cal
 
         req = json.dumps(req_payload, ensure_ascii=False)
         win_token = start_window_trace()
+        start_pos: dict[str, int] = {}
+        if hwnd:
+            try:
+                l, t, r, b = win32gui.GetWindowRect(hwnd)
+                if r > l and b > t:
+                    start_pos = {"x": (l + r) // 2, "y": (t + b) // 2}
+            except Exception:
+                pass
         emit_agent_event({
             "type": "active_agent",
             "agent": format_window_agent_name(win_name),
             "role": "window",
+            **start_pos,
         })
         try:
             result = await request_to_window_agent(req, first_shot, hwnd=hwnd)

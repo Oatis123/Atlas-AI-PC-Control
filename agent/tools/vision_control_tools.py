@@ -7,6 +7,7 @@ for any window: native apps, Chromium/Electron apps (Spotify, Discord), games, c
 
 import base64
 import logging
+import os
 import time
 from contextlib import contextmanager
 from io import BytesIO
@@ -17,8 +18,14 @@ from langchain_core.tools import tool
 import pyautogui
 
 from agent.tools.pc_control_tools import _get_window_by_name, _focus_window
+from agent.tools.virtual_cursor import (
+    virtual_click,
+    virtual_drag,
+    virtual_move,
+    virtual_scroll,
+)
 
-_MAX_W = 1280
+_MAX_W = int(os.getenv("WINDOW_MAX_W", "1920"))
 
 # Ожидание «устаканивания» экрана: два кадра с интервалом сравниваются по уменьшенным
 # копиям (сравнение ~3 мс, дорогой только сам grab ~75 мс). Пока кадры отличаются —
@@ -218,16 +225,7 @@ def click_window(
     except Exception as e:
         return f"Ошибка: {e}"
     with _hold_modifiers(modifiers):
-        if btn == "double":
-            pyautogui.doubleClick(sx, sy)
-        elif btn == "triple":
-            pyautogui.tripleClick(sx, sy)
-        elif btn == "right":
-            pyautogui.rightClick(sx, sy)
-        elif btn == "middle":
-            pyautogui.middleClick(sx, sy)
-        else:
-            pyautogui.click(sx, sy)
+        virtual_click(sx, sy, button=btn)
     time.sleep(0.3)
     mod_note = f" + {modifiers}" if modifiers else ""
     return f"Клик ({btn}{mod_note}) по ({x}, {y}) выполнен."
@@ -247,11 +245,12 @@ def move_window(name: str, x: int, y: int, duration: float = 0.2) -> str:
         duration (float): Movement duration in seconds (0.0 to 2.0, default 0.2).
     """
     try:
-        sx, sy = _to_screen(name, x, y)
+        hwnd, r = _resolve_window(name)
+        sx, sy = _map_point(hwnd, r, name, x, y)
     except Exception as e:
         return f"Ошибка: {e}"
     dur = max(0.0, min(float(duration), 2.0))
-    pyautogui.moveTo(sx, sy, duration=dur)
+    virtual_move(sx, sy, duration=dur, hwnd=hwnd)
     time.sleep(0.25)
     return f"Курсор наведён на ({x}, {y})."
 
@@ -296,16 +295,7 @@ def drag_window(
 
     dur = max(0.1, min(float(duration), 3.0))
     with _hold_modifiers(modifiers):
-        pyautogui.moveTo(sx1, sy1)
-        time.sleep(0.05)
-        pyautogui.mouseDown(x=sx1, y=sy1, button=btn)
-        try:
-            # Brief hold after press and before release helps Electron/HTML5 apps latch drag & drop.
-            time.sleep(0.06)
-            pyautogui.moveTo(sx2, sy2, duration=dur, tween=pyautogui.easeInOutQuad)
-            time.sleep(0.06)
-        finally:
-            pyautogui.mouseUp(button=btn)
+        virtual_drag(sx1, sy1, sx2, sy2, button=btn, duration=dur, settle_down_s=0.06, settle_up_s=0.06)
     time.sleep(0.3)
     mod_note = f" + {modifiers}" if modifiers else ""
     return f"Перетаскивание ({btn}{mod_note}) из ({from_x}, {from_y}) в ({to_x}, {to_y}) выполнено."
@@ -337,17 +327,8 @@ def scroll_window(
         sx, sy = _to_screen(name, x, y)
     except Exception as e:
         return f"Ошибка: {e}"
-    pyautogui.moveTo(sx, sy)
-    ticks = max(1, int(amount)) * 120
     with _hold_modifiers(modifiers):
-        if direction == "up":
-            pyautogui.scroll(ticks)
-        elif direction == "down":
-            pyautogui.scroll(-ticks)
-        elif direction == "left":
-            pyautogui.hscroll(-ticks)
-        else:
-            pyautogui.hscroll(ticks)
+        virtual_scroll(sx, sy, direction=direction, amount=amount)
     time.sleep(0.3)
     mod_note = f" + {modifiers}" if modifiers else ""
     return f"Прокрутка {direction}{mod_note} в точке ({x}, {y}) выполнена."

@@ -2,6 +2,7 @@
 
 import queue
 import sys
+import ctypes
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui.agent_cursor import AgentCursorOverlay
+from gui.agent_cursor import AgentCursorOverlay, pin_window_topmost
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
@@ -458,24 +459,54 @@ class _OverlayWindow(QWidget):
             self._fade.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutCubic))
             self._fade.valueChanged.connect(opacity.setOpacity)
 
-        screen = QApplication.primaryScreen()
-        self.setGeometry(screen.availableGeometry())
-        screen.availableGeometryChanged.connect(self.setGeometry)
+        self._screen = QApplication.primaryScreen()
+        self._apply_screen_geometry(self._screen.availableGeometry())
+        self._screen.availableGeometryChanged.connect(self._apply_screen_geometry)
+        self._screen.geometryChanged.connect(lambda _: self._apply_screen_geometry(self._screen.availableGeometry()))
         self._refresh()
 
         self._poll = QTimer(self)
         self._poll.timeout.connect(self._drain)
-        self._poll.start(40)
+        self._poll.start(16)
 
         self._watch = QTimer(self)
         self._watch.timeout.connect(self._check_stop)
         self._watch.start(250)
 
+    def _apply_screen_geometry(self, geom):
+        # Never match the full monitor rect or cover the bottom auto-hide taskbar
+        # trigger strip (1-2 px): Windows treats fullscreen topmost windows as
+        # fullscreen apps and suppresses auto-hide taskbar reveal.
+        full = self._screen.geometry() if self._screen is not None else geom
+        bottom_margin = 4 if geom.bottom() >= full.bottom() - 2 else 0
+        safe = geom.adjusted(0, 0, 0, -bottom_margin) if bottom_margin else geom
+        self.setGeometry(safe)
+
+    def _apply_win32_clickthrough(self):
+        try:
+            hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            ex = user32.GetWindowLongW(hwnd, -20)
+            user32.SetWindowLongW(
+                hwnd,
+                -20,
+                ex | 0x00080000 | 0x00000020 | 0x00000008 | 0x08000000,
+            )
+            pin_window_topmost(hwnd, frame_changed=True)
+            # Exclude Atlas overlay card from VLM screenshots (WDA_EXCLUDEFROMCAPTURE)
+            user32.SetWindowDisplayAffinity(hwnd, 0x00000011)
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_win32_clickthrough()
+
     def resizeEvent(self, _):
         self._refresh()
 
     def _refresh(self):
-        bottom = self.height() - 24
+        bottom = self.height() - 20
         if self._phase == "idle":
             self._idle.adjustSize()
             self._idle.move((self.width() - self._idle.width()) // 2, bottom - self._idle.height())
@@ -522,11 +553,32 @@ class _OverlayWindow(QWidget):
                 self._agents.append(agent_name)
             self._active_agent = agent_name
             if role in ("window", "desktop"):
-                self._agent_cursor.show_for(agent_name)
+                self._agent_cursor.show_for(agent_name, msg.get("x"), msg.get("y"))
             else:
                 self._agent_cursor.hide_cursor()
             if self._phase == "working":
                 self._refresh()
+        elif kind == "cursor_move":
+            self._agent_cursor.move_to(
+                float(msg.get("x", 0)),
+                float(msg.get("y", 0)),
+                int(msg.get("duration_ms", 180)),
+            )
+        elif kind == "cursor_click":
+            self._agent_cursor.trigger_click(
+                float(msg.get("x", 0)),
+                float(msg.get("y", 0)),
+                str(msg.get("button", "left")),
+                str(msg.get("direction", "")),
+            )
+        elif kind == "cursor_drag":
+            self._agent_cursor.start_drag(
+                float(msg.get("from_x", 0)),
+                float(msg.get("from_y", 0)),
+                float(msg.get("to_x", 0)),
+                float(msg.get("to_y", 0)),
+                int(msg.get("duration_ms", 500)),
+            )
         elif kind == "user_speech":
             self._speech_text = msg.get("text", "")
             self._apply_phase("listening" if self._phase == "idle" else self._phase)
@@ -564,9 +616,17 @@ class _OverlayWindow(QWidget):
     def _check_stop(self):
         if self.stop_event is not None and self.stop_event.is_set():
             QApplication.quit()
+            return
+        if self.isVisible():
+            try:
+                pin_window_topmost(int(self.winId()))
+            except Exception:
+                pass
+        if self._agent_cursor.isVisible():
+            self._agent_cursor._ensure_topmost()
 
     def closeEvent(self, event):
-        self._agent_cursor.hide_cursor()
+        self._agent_cursor.hide_cursor(immediate=True)
         try:
             self.stop_event_callback()
         except Exception:
